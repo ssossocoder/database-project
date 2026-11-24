@@ -2,8 +2,13 @@
   "compilerOptions": {
     "target": "ES2023",
     "module": "NodeNext",
-    "lib": ["ES2023", "DOM"],
-    "types": ["node"],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
@@ -11,5 +16,10 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true
   },
-  "include": ["database-project/app/src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]
+  "include": [
+    "database-project/app/src/lib/server/public-data/**/*.ts",
+    "database-project/database/**/*.ts",
+    "scripts/**/*.ts",
+    "tests/**/*.ts"
+  ]
 }
