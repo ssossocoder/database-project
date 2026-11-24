@@ -1,0 +1,99 @@
+ total_trades | table_size | index_size 
+--------------+------------+------------
+        38844 | 10024 kB   | 2728 kB
+(1 row)
+
+ANALYZE
+== [A] 인덱스 있음 (워밍업 1회 후 측정) ==
+ count 
+-------
+   130
+(1 row)
+
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=659.09..659.10 rows=1 width=16) (actual time=0.149..0.149 rows=1 loops=1)
+   Buffers: shared hit=114
+   ->  Index Scan using apartment_trade_compare on apartment_trade  (cost=0.41..657.33 rows=234 width=8) (actual time=0.008..0.126 rows=126 loops=1)
+         Index Cond: ((region_code = '1159010200'::bpchar) AND (deal_date >= '2025-07-02'::date) AND (deal_date <= '2026-07-01'::date) AND (exclusive_area_m2 >= 55.7449) AND (exclusive_area_m2 <= 61.6127))
+         Filter: (is_present_in_latest AND (cancellation_status = 'not_reported'::text))
+         Rows Removed by Filter: 4
+         Buffers: shared hit=106
+ Planning:
+   Buffers: shared hit=30
+ Planning Time: 0.065 ms
+ Execution Time: 0.163 ms
+(11 rows)
+
+BEGIN
+DROP INDEX
+== [B] 인덱스 없음 ==
+                                                                                                                                     QUERY PLAN                                                                                                                                     
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=2225.86..2225.87 rows=1 width=16) (actual time=4.866..4.867 rows=1 loops=1)
+   Buffers: shared hit=1253
+   ->  Seq Scan on apartment_trade  (cost=0.00..2224.10 rows=234 width=8) (actual time=3.244..4.847 rows=126 loops=1)
+         Filter: (is_present_in_latest AND (deal_date >= '2025-07-02'::date) AND (deal_date <= '2026-07-01'::date) AND (exclusive_area_m2 >= 55.7449) AND (exclusive_area_m2 <= 61.6127) AND (region_code = '1159010200'::bpchar) AND (cancellation_status = 'not_reported'::text))
+         Rows Removed by Filter: 38718
+         Buffers: shared hit=1253
+ Planning:
+   Buffers: shared hit=4
+ Planning Time: 0.062 ms
+ Execution Time: 4.878 ms
+(10 rows)
+
+ROLLBACK
+== [C] 전체 비교 함수(주택형 4,299개) 실행 시간 ==
+                                                     QUERY PLAN                                                     
+--------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual time=36.141..36.143 rows=1 loops=1)
+   Buffers: shared hit=591
+   ->  Hash Left Join (actual time=35.489..36.039 rows=4299 loops=1)
+         Hash Cond: (p.unit_type_id = p_1.unit_type_id)
+         Buffers: shared hit=591
+         CTE periods
+           ->  Nested Loop Left Join (actual time=3.553..33.663 rows=4299 loops=1)
+                 Join Filter: (COALESCE(a.notice_date) IS NOT NULL)
+                 Buffers: shared hit=591
+                 ->  Hash Left Join (actual time=1.453..3.643 rows=4299 loops=1)
+                       Hash Cond: (u.announcement_id = am.announcement_id)
+                       Buffers: shared hit=588
+                       ->  Hash Join (actual time=0.884..2.529 rows=4299 loops=1)
+                             Hash Cond: (u.announcement_id = a.id)
+                             Buffers: shared hit=479
+                             ->  Seq Scan on unit_type u (actual time=0.002..0.505 rows=4299 loops=1)
+                                   Buffers: shared hit=140
+                             ->  Hash (actual time=0.878..0.878 rows=2804 loops=1)
+                                   Buckets: 4096  Batches: 1  Memory Usage: 164kB
+                                   Buffers: shared hit=339
+                                   ->  Seq Scan on announcement a (actual time=0.103..0.749 rows=2804 loops=1)
+                                         Buffers: shared hit=339
+                       ->  Hash (actual time=0.566..0.566 rows=2804 loops=1)
+                             Buckets: 4096  Batches: 1  Memory Usage: 187kB
+                             Buffers: shared hit=109
+                             ->  Seq Scan on address_match am (actual time=0.003..0.411 rows=2804 loops=1)
+                                   Filter: is_current
+                                   Buffers: shared hit=109
+                 ->  Result (actual time=0.007..0.007 rows=1 loops=4299)
+                       Buffers: shared hit=3
+                       SubPlan 1
+                         ->  Sort (actual time=0.006..0.006 rows=13 loops=4299)
+                               Sort Key: m.m
+                               Sort Method: quicksort  Memory: 25kB
+                               Buffers: shared hit=3
+                               ->  Function Scan on generate_series m (actual time=0.002..0.005 rows=13 loops=4299)
+         ->  CTE Scan on periods p (actual time=3.554..3.696 rows=4299 loops=1)
+               Buffers: shared hit=453
+         ->  Hash (actual time=31.929..31.930 rows=1273 loops=1)
+               Buckets: 2048 (originally 1024)  Batches: 1 (originally 1)  Memory Usage: 66kB
+               Buffers: shared hit=138
+               ->  CTE Scan on periods p_1 (actual time=0.410..31.790 rows=1273 loops=1)
+                     Filter: ((region_code IS NOT NULL) AND (required_months IS NOT NULL))
+                     Rows Removed by Filter: 3026
+                     Buffers: shared hit=138
+ Planning:
+   Buffers: shared hit=902
+ Planning Time: 1.685 ms
+ Execution Time: 36.202 ms
+(49 rows)
+

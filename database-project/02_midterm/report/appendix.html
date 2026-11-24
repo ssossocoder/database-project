@@ -1,0 +1,1283 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>청약 의사결정 노트 — 2차 중간 보고서 별첨</title><link rel="stylesheet" href="report.css"><link rel="stylesheet" href="appendix.css"></head><body>
+<header class="cover"><div class="kicker">2026-2학기 데이터베이스 프로젝트 2차 중간 보고서</div><h1>별첨 자료</h1><p class="lead">청약 의사결정 노트</p></header>
+<ol class="toc"><li><b>A</b> 전체 ERD</li><li><b>B</b> 데이터 사전</li><li><b>C</b> 제약조건, 인덱스, 트리거 목록</li><li><b>D</b> 전체 DDL</li><li><b>E</b> 주요 SQL과 검증 로그</li><li><b>F</b> 적재와 재수집 기록</li><li><b>G</b> 잘못된 입력 실험 로그</li><li><b>H</b> 전용면적 대조표</li><li><b>I</b> 실행계획 사전 측정</li><li><b>J</b> 자동 테스트 결과</li><li><b>K</b> 구현 중 발견한 문제와 해결</li><li><b>L</b> 재현 방법</li><li><b>M</b> 화면 캡처</li></ol><section id="A"><h2><span>A</span>전체 ERD</h2><p>본문 그림 1과 같은 ERD를 가로로 배치한 것이다(원본은 <code>docs/erd/midterm-erd.dot</code>). 진한 테두리는 구현하고 데이터를 넣은 테이블, 회색은 스키마만 만든 테이블, 점선은 최종 단계에서 추가할 테이블이다. 선 끝의 동그라미는 대응하는 행이 없어도 되는 관계를 뜻한다.</p>
+    <img class="wide" src="../../docs/erd/midterm-erd.png" alt="ERD 가로 배치">
+    <p class="small">1차 ERD와 비교해 바뀐 점은 다음과 같다. 15개 테이블을 이번에 구현한 8개, 스키마만 만든 2개, 최종 단계의 5개로 나누었다. <code>allocation</code>은 일련번호 대신 주택형과 공급유형의 복합 기본키를 쓰고 합계 행을 저장하지 않게 했다. <code>apartment_trade</code>는 거래 해시와 순번을 중복 방지 키로 정했다. <code>ingestion_run</code>에는 전체 건수, 받은 건수, 제외 건수를 추가했고, <code>address_match</code>에는 매칭 방법과 공고당 현재 결과 1건 제약을 넣었다. 비교 상태는 <code>unit_comparison()</code> 함수로 계산하도록 했다.</p></section>
+<section id="B"><h2><span>B</span>데이터 사전</h2><p>데이터베이스의 카탈로그와 컬럼 주석(마이그레이션 007)을 읽어 자동으로 만든 표다. [API: 필드]는 값을 가져온 원천 응답 필드이고, [NULL]은 값이 비어 있을 때의 의미다. 행 수는 2026년 11월 23일 적재 기준이다.</p><h3>ingestion_run <span class="muted">· 1,050행</span></h3><p class="tdesc">[핵심] 한 행 = 공공 API 수집 실행 1회(범위 1개). 성공·실패와 건수를 남겨 미수집과 0건을 구분한다.</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키(실행 순서)</td></tr><tr><td><code>service</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>수집 대상: applyhome_announcement / applyhome_unit_type / molit_trade / mois_region</td></tr><tr><td><code>scope_key</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>수집 범위 키. 예) molit_trade:11620:202608. 비교 가능 여부(미수집) 판정에 사용</td></tr><tr><td><code>scope</code></td><td class="mono">jsonb<div class="muted">'{}'::jsonb</div></td><td>NOT</td><td class="mono"></td><td>요청 조건(jsonb, 인증키 제외)</td></tr><tr><td><code>started_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>실행 시작 시각</td></tr><tr><td><code>finished_at</code></td><td class="mono">timestamp with time zone</td><td>허용</td><td class="mono"></td><td>종료 시각. [NULL] 실행 중(running)일 때만</td></tr><tr><td><code>status</code></td><td class="mono">text<div class="muted">'running'::text</div></td><td>NOT</td><td class="mono"></td><td>running / succeeded / failed. succeeded는 expected_count = fetched_count일 때만 허용</td></tr><tr><td><code>expected_count</code></td><td class="mono">integer</td><td>허용</td><td class="mono"></td><td>API가 알려 준 전체 건수(청약홈 matchCount, 실거래 totalCount). [NULL] 수집 단계에서 실패</td></tr><tr><td><code>fetched_count</code></td><td class="mono">integer</td><td>허용</td><td class="mono"></td><td>실제로 받은 행 수</td></tr><tr><td><code>rejected_count</code></td><td class="mono">integer</td><td>허용</td><td class="mono"></td><td>원본은 보존했지만 정규화·참조 검사에 실패해 업무 테이블에 넣지 않은 행 수</td></tr><tr><td><code>error_code</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>실패 코드(API 코드 또는 PostgreSQL SQLSTATE). [NULL] 실패가 아님</td></tr><tr><td><code>error_message</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>키를 제거한 오류 메시지(최대 500자)</td></tr>
+      </tbody></table><h3>source_record <span class="muted">· 50,406행</span></h3><p class="tdesc">[핵심] 한 행 = 한 수집 실행에서 관측한 원천 항목 1개(원문 JSON). 재수집할 때마다 새 관측이 쌓인다.</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키</td></tr><tr><td><code>ingestion_run_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK ingestion_run UK</td><td>이 항목을 받은 수집 실행(RESTRICT)</td></tr><tr><td><code>endpoint</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>호출한 API 기능 URL</td></tr><tr><td><code>external_key</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>원천 기준 식별 후보. 공고 applyhome:주택관리번호:공고번호, 주택형 +:모델번호, 거래 molit:거래지문</td></tr><tr><td><code>page_no</code></td><td class="mono">integer</td><td>NOT</td><td class="mono">UK</td><td>응답 페이지 번호</td></tr><tr><td><code>row_no</code></td><td class="mono">integer</td><td>NOT</td><td class="mono">UK</td><td>페이지 안의 순서(1부터)</td></tr><tr><td><code>payload</code></td><td class="mono">jsonb</td><td>NOT</td><td class="mono"></td><td>응답 항목 원문(인증키 제외). 정규화 오류 재처리·출처 추적 근거</td></tr><tr><td><code>content_hash</code></td><td class="mono">character(64)</td><td>NOT</td><td class="mono"></td><td>원문의 SHA-256(키 정렬 JSON). 관측 간 변경 여부 비교</td></tr><tr><td><code>observed_at</code></td><td class="mono">timestamp with time zone</td><td>NOT</td><td class="mono"></td><td>응답을 받은 시각(같은 페이지는 동일 → 최신 선택 시 id로 동률 해소)</td></tr>
+      </tbody></table><h3>region <span class="muted">· 493행</span></h3><p class="tdesc">[핵심] 한 행 = 법정동 코드 체계의 지역 1개(시도·시군구·읍면동·리). 자기참조로 계층 표현.</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>region_code</code></td><td class="mono">character(10)</td><td>NOT</td><td class="mono">PK</td><td>법정동 코드 10자리 [API: region_cd]</td></tr><tr><td><code>parent_code</code></td><td class="mono">character(10)</td><td>허용</td><td class="mono">FK region</td><td>상위 지역 [API: locathigh_cd]. [NULL] 시도(최상위)</td></tr><tr><td><code>name</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>최하위 명칭 [API: locallow_nm]</td></tr><tr><td><code>full_name</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>전체 명칭 [API: locatadd_nm]. 공고 주소 접두 일치 매칭에 사용</td></tr><tr><td><code>level</code></td><td class="mono">smallint</td><td>NOT</td><td class="mono"></td><td>1 시도, 2 시군구, 3 읍면동, 4 리(코드 자릿수 규칙으로 계산)</td></tr><tr><td><code>sgg_code</code></td><td class="mono">character(5)<div class="muted">generated: "left"((region_code)::text, 5…</div></td><td>허용</td><td class="mono"></td><td>앞 5자리(생성 컬럼). 실거래 조회 단위 LAWD_CD</td></tr><tr><td><code>adopted_on</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>생성일 [API: adpt_de]. [NULL] 미제공</td></tr><tr><td><code>last_source_record_id</code></td><td class="mono">bigint</td><td>허용</td><td class="mono">FK source_record</td><td>최신 원본 관측. [NULL] 수동 입력</td></tr>
+      </tbody></table><h3>announcement <span class="muted">· 2,804행</span></h3><p class="tdesc">[핵심] 한 행 = 청약홈이 식별하는 APT 일반 공고 1건. 업무키 (source, 주택관리번호, 공고번호).</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키(관심 목록·주소 매칭이 참조)</td></tr><tr><td><code>source</code></td><td class="mono">text<div class="muted">'applyhome'::text</div></td><td>NOT</td><td class="mono">UK</td><td>원천 시스템. 현재 applyhome만 허용</td></tr><tr><td><code>house_manage_no</code></td><td class="mono">character varying(20)</td><td>NOT</td><td class="mono">UK</td><td>주택관리번호 [API: HOUSE_MANAGE_NO]. 계산 대상이 아니므로 문자열 보존</td></tr><tr><td><code>notice_no</code></td><td class="mono">character varying(20)</td><td>NOT</td><td class="mono">UK</td><td>공고번호 [API: PBLANC_NO]</td></tr><tr><td><code>name</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>주택명 [API: HOUSE_NM]</td></tr><tr><td><code>house_secd</code></td><td class="mono">character(2)</td><td>NOT</td><td class="mono"></td><td>주택구분 [API: HOUSE_SECD]. 현재 범위는 01(APT)만 CHECK로 허용</td></tr><tr><td><code>house_dtl_secd</code></td><td class="mono">character varying(2)</td><td>허용</td><td class="mono"></td><td>주택상세구분 [API: HOUSE_DTL_SECD] (민영/국민)</td></tr><tr><td><code>house_dtl_secd_name</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>주택상세구분명 [API: HOUSE_DTL_SECD_NM]</td></tr><tr><td><code>supply_address</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>공급위치 원문 [API: HSSPLY_ADRES]. 법정동 매칭의 입력</td></tr><tr><td><code>supply_zip</code></td><td class="mono">character varying(7)</td><td>허용</td><td class="mono"></td><td>우편번호 [API: HSSPLY_ZIP]. 구 6자리·신 5자리 혼재</td></tr><tr><td><code>subscription_area_code</code></td><td class="mono">character varying(5)</td><td>허용</td><td class="mono"></td><td>청약홈 공급지역코드 [API: SUBSCRPT_AREA_CODE]. 법정동 코드가 아니므로 거래 연결에 쓰지 않음</td></tr><tr><td><code>subscription_area_name</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>공급지역명 [API: SUBSCRPT_AREA_CODE_NM]</td></tr><tr><td><code>total_households</code></td><td class="mono">integer</td><td>허용</td><td class="mono"></td><td>단지 공급규모(세대) [API: TOT_SUPLY_HSHLDCO]. 본청약은 이번 모집 세대수와 다를 수 있음</td></tr><tr><td><code>notice_date</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>모집공고일 [API: RCRIT_PBLANC_DE]. 시세 비교의 기준일</td></tr><tr><td><code>special_receipt_begin</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>특별공급 접수 시작 [API: SPSPLY_RCEPT_BGNDE]. [NULL] 미제공</td></tr><tr><td><code>special_receipt_end</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>특별공급 접수 종료 [API: SPSPLY_RCEPT_ENDDE]</td></tr><tr><td><code>receipt_begin</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>일반공급 접수 시작 [API: RCEPT_BGNDE]</td></tr><tr><td><code>receipt_end</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>일반공급 접수 종료 [API: RCEPT_ENDDE]</td></tr><tr><td><code>winner_date</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>당첨자 발표일 [API: PRZWNER_PRESNATN_DE]</td></tr><tr><td><code>contract_begin</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>계약 시작 [API: CNTRCT_CNCLS_BGNDE]</td></tr><tr><td><code>contract_end</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>계약 종료 [API: CNTRCT_CNCLS_ENDDE]</td></tr><tr><td><code>move_in_ym</code></td><td class="mono">character(6)</td><td>허용</td><td class="mono"></td><td>입주예정월 YYYYMM [API: MVN_PREARNGE_YM]</td></tr><tr><td><code>notice_url</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>청약홈 공고 상세 URL [API: PBLANC_URL]</td></tr><tr><td><code>homepage_url</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>분양 홈페이지 [API: HMPG_ADRES]</td></tr><tr><td><code>content_hash</code></td><td class="mono">character(64)</td><td>NOT</td><td class="mono"></td><td>업무 필드의 해시. 재수집 시 변경 여부 판정(content_changed_at 갱신)</td></tr><tr><td><code>first_seen_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>처음 적재된 시각</td></tr><tr><td><code>last_seen_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>가장 최근 수집에서 관측된 시각</td></tr><tr><td><code>content_changed_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>업무 필드가 마지막으로 바뀐 시각(해시 비교)</td></tr><tr><td><code>last_source_record_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK source_record</td><td>최신 원본 관측(출처 추적, RESTRICT)</td></tr>
+      </tbody></table><h3>unit_type <span class="muted">· 4,299행</span></h3><p class="tdesc">[핵심] 한 행 = 공고 안의 주택형(모델) 1개. 가격·면적 비교의 단위. 업무키 (announcement_id, model_no).</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키(공급유형·비교 저장이 참조)</td></tr><tr><td><code>announcement_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK announcement UK</td><td>소속 공고(RESTRICT: 이력이 참조하므로 공고 삭제 금지)</td></tr><tr><td><code>model_no</code></td><td class="mono">character varying(3)</td><td>NOT</td><td class="mono">UK</td><td>모델번호 [API: MODEL_NO]. 앞자리 0 보존(문자열)</td></tr><tr><td><code>house_type</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>주택형 원문 [API: HOUSE_TY]. 청약홈 표기상 주거전용면적(+타입)</td></tr><tr><td><code>supply_area_m2</code></td><td class="mono">numeric(9,4)</td><td>허용</td><td class="mono"></td><td>주택공급면적 ㎡ [API: SUPLY_AR] [단위] numeric(9,4)</td></tr><tr><td><code>exclusive_area_m2</code></td><td class="mono">numeric(9,4)</td><td>허용</td><td class="mono"></td><td>주거전용면적 ㎡ [단위] numeric(9,4). [NULL] 미확인 → 직접 비교하지 않음</td></tr><tr><td><code>exclusive_area_status</code></td><td class="mono">text<div class="muted">'unverified'::text</div></td><td>NOT</td><td class="mono"></td><td>unverified / inferred(주택형 표기+면적비 규칙) / verified(청약홈 공고 대조)</td></tr><tr><td><code>exclusive_area_evidence</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>전용면적 근거(추정 규칙의 비율 또는 공고 대조 내용). unverified가 아니면 필수</td></tr><tr><td><code>max_price_won</code></td><td class="mono">bigint</td><td>허용</td><td class="mono"></td><td>분양최고금액(원) [API: LTTOT_TOP_AMOUNT ×10,000] [단위] bigint 원</td></tr><tr><td><code>max_price_raw</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>원천 금액 원문(만원, 쉼표 포함 가능)</td></tr><tr><td><code>reported_general_households</code></td><td class="mono">integer</td><td>허용</td><td class="mono"></td><td>일반공급 세대수 원문 [API: SUPLY_HSHLDCO]</td></tr><tr><td><code>reported_special_households</code></td><td class="mono">integer</td><td>허용</td><td class="mono"></td><td>특별공급 합계 원문 [API: SPSPLY_HSHLDCO]. 파생 합계이므로 집계에 쓰지 않고 검증(C1)에만 사용</td></tr><tr><td><code>content_hash</code></td><td class="mono">character(64)</td><td>NOT</td><td class="mono"></td><td>주택형·공급유형 업무 필드의 해시</td></tr><tr><td><code>last_seen_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>가장 최근 수집에서 관측된 시각</td></tr><tr><td><code>last_source_record_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK source_record</td><td>최신 원본 관측</td></tr>
+      </tbody></table><h3>allocation <span class="muted">· 42,990행</span></h3><p class="tdesc">[핵심] 한 행 = 주택형의 말단 공급유형 1개(일반 또는 특별공급 세부유형). 합계 행은 저장하지 않는다.</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>unit_type_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK unit_type PK</td><td>소속 주택형(CASCADE: 주택형의 구성 요소)</td></tr><tr><td><code>supply_category</code></td><td class="mono">text</td><td>NOT</td><td class="mono">PK</td><td>general, special_multichild[MNYCH], special_newlywed[NWWDS], special_first_life[LFE_FRST], special_old_parent[OLD_PARNTS_SUPORT], special_institution[INSTT_RECOMEND], special_transfer[TRANSR_INSTT_ENFSN], special_youth[YGMN], special_newborn[NWBB], special_etc[ETC] (_HSHLDCO)</td></tr><tr><td><code>household_count</code></td><td class="mono">integer</td><td>NOT</td><td class="mono"></td><td>세대수. 0 = 0세대 공급. 원천 미제공이면 행 자체가 없음</td></tr><tr><td><code>last_source_record_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK source_record</td><td>최신 원본 관측</td></tr>
+      </tbody></table><h3>address_match <span class="muted">· 2,804행</span></h3><p class="tdesc">[핵심] 한 행 = 공고 주소의 법정동 매칭 시도 1회. 이력 보존, 공고당 현재 결과(is_current) 최대 1건.</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키(매칭 시도 순서)</td></tr><tr><td><code>announcement_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK announcement</td><td>대상 공고</td></tr><tr><td><code>raw_address</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>매칭에 쓴 공고 주소 원문</td></tr><tr><td><code>method</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>region_name_rule(법정동 전체 명칭 접두 일치) / juso_api(도로명주소 검색 API admCd) / manual</td></tr><tr><td><code>status</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>matched / unmatched / ambiguous(같은 길이 후보 여러 개)</td></tr><tr><td><code>region_code</code></td><td class="mono">character(10)</td><td>허용</td><td class="mono">FK region</td><td>매칭된 읍면동 이하 법정동. [NULL] 매칭 실패·모호</td></tr><tr><td><code>evidence</code></td><td class="mono">jsonb<div class="muted">'{}'::jsonb</div></td><td>NOT</td><td class="mono"></td><td>정규화한 주소, 후보 목록, API 응답 요약</td></tr><tr><td><code>matched_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>시도 시각</td></tr><tr><td><code>is_current</code></td><td class="mono">boolean<div class="muted">true</div></td><td>NOT</td><td class="mono"></td><td>현재 결과 여부. 새 시도 시 이전 행은 false로 보존</td></tr>
+      </tbody></table><h3>apartment_trade <span class="muted">· 38,844행</span></h3><p class="tdesc">[핵심] 한 행 = 국토교통부 실거래 1건(공고와 독립된 사실). 업무키 (거래지문, 순번).</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키(비교 저장이 참조)</td></tr><tr><td><code>region_code</code></td><td class="mono">character(10)</td><td>NOT</td><td class="mono">FK region</td><td>법정동 [API: sggCd + umdCd]</td></tr><tr><td><code>sgg_code</code></td><td class="mono">character(5)</td><td>NOT</td><td class="mono"></td><td>수집 범위 시군구 LAWD_CD (region_code 앞 5자리와 같아야 함, CHECK)</td></tr><tr><td><code>deal_ym</code></td><td class="mono">character(6)</td><td>NOT</td><td class="mono"></td><td>수집 범위 계약월 DEAL_YMD (계약일과 일치, CHECK)</td></tr><tr><td><code>apt_seq</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>단지 일련번호 [API: aptSeq]. 거래 ID가 아님</td></tr><tr><td><code>apartment_name</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>단지명 [API: aptNm]</td></tr><tr><td><code>apt_dong</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>동 [API: aptDong]. [NULL] 미제공</td></tr><tr><td><code>jibun</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>지번 [API: jibun]</td></tr><tr><td><code>floor</code></td><td class="mono">smallint</td><td>허용</td><td class="mono"></td><td>층 [API: floor]. 지하는 음수</td></tr><tr><td><code>build_year</code></td><td class="mono">smallint</td><td>허용</td><td class="mono"></td><td>건축년도 [API: buildYear]. [NULL] 미제공</td></tr><tr><td><code>deal_date</code></td><td class="mono">date</td><td>NOT</td><td class="mono"></td><td>계약일 [API: dealYear·dealMonth·dealDay]</td></tr><tr><td><code>price_won</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono"></td><td>거래금액(원) [API: dealAmount ×10,000] [단위] bigint 원</td></tr><tr><td><code>exclusive_area_m2</code></td><td class="mono">numeric(8,4)</td><td>NOT</td><td class="mono"></td><td>전용면적 ㎡ [API: excluUseAr]</td></tr><tr><td><code>cancellation_status</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>reported_cancelled(해제 표시) / not_reported(필드는 있으나 해제 표시 없음) / unknown(필드 미제공) [API: cdealType]</td></tr><tr><td><code>cancellation_date</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>해제사유 발생일 [API: cdealDay, YY.MM.DD]. [NULL] 해제 아님</td></tr><tr><td><code>registration_date</code></td><td class="mono">date</td><td>허용</td><td class="mono"></td><td>등기일자 [API: rgstDate]. [NULL] 미등기 또는 미제공</td></tr><tr><td><code>dealing_type</code></td><td class="mono">text</td><td>허용</td><td class="mono"></td><td>거래유형 [API: dealingGbn] (중개/직거래)</td></tr><tr><td><code>trade_fingerprint</code></td><td class="mono">character(64)</td><td>NOT</td><td class="mono">UK</td><td>변하지 않는 거래 속성(시군구·법정동·단지·동·지번·층·면적·계약일·금액)의 SHA-256. 해제·등기 필드는 제외</td></tr><tr><td><code>occurrence_no</code></td><td class="mono">smallint</td><td>NOT</td><td class="mono">UK</td><td>한 번의 완전한 수집 안에서 같은 지문이 k번 나오면 1..k. 속성이 같은 별개 거래를 보존</td></tr><tr><td><code>first_seen_run_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK ingestion_run</td><td>처음 관측된 수집 실행</td></tr><tr><td><code>last_seen_run_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK ingestion_run</td><td>가장 최근 관측된 수집 실행</td></tr><tr><td><code>is_present_in_latest</code></td><td class="mono">boolean<div class="muted">true</div></td><td>NOT</td><td class="mono"></td><td>해당 (시군구, 계약월)의 최신 성공 수집에 나타났는가. false = 정정 전 값 또는 원천 삭제 가능성(삭제하지 않음)</td></tr><tr><td><code>last_source_record_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK source_record</td><td>최신 원본 관측</td></tr>
+      </tbody></table><h3>app_user <span class="muted">· 2행</span></h3><p class="tdesc">[경량] 한 행 = 회원 1명. 2차는 시드만, 인증·소유권 검사는 최종 단계.</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키</td></tr><tr><td><code>login_id</code></td><td class="mono">text</td><td>NOT</td><td class="mono">UK</td><td>로그인 ID(소문자 정규화, UNIQUE)</td></tr><tr><td><code>password_hash</code></td><td class="mono">text</td><td>NOT</td><td class="mono"></td><td>비밀번호 해시(평문 저장 금지). 2차 시드는 더미 값</td></tr><tr><td><code>created_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>가입 시각</td></tr>
+      </tbody></table><h3>watchlist <span class="muted">· 3행</span></h3><p class="tdesc">[경량] 한 행 = 회원이 저장한 공고 1건(회원–공고 N:M 해소). UNIQUE(app_user_id, announcement_id).</p>
+      <table><thead><tr><th style="width:17%">컬럼</th><th style="width:15%">자료형</th><th style="width:6%">NULL</th><th style="width:10%">키</th><th>설명</th></tr></thead><tbody>
+      <tr><td><code>id</code></td><td class="mono">bigint<div class="muted">identity</div></td><td>NOT</td><td class="mono">PK</td><td>대리키(판단 노트가 참조 예정)</td></tr><tr><td><code>app_user_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK app_user UK</td><td>소유 회원(CASCADE: 탈퇴 시 본인 목록만 삭제)</td></tr><tr><td><code>announcement_id</code></td><td class="mono">bigint</td><td>NOT</td><td class="mono">FK announcement UK</td><td>저장한 공고(RESTRICT)</td></tr><tr><td><code>status</code></td><td class="mono">text<div class="muted">'interested'::text</div></td><td>NOT</td><td class="mono"></td><td>interested / reviewing / applied / dropped</td></tr><tr><td><code>created_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>저장 시각</td></tr><tr><td><code>updated_at</code></td><td class="mono">timestamp with time zone<div class="muted">now()</div></td><td>NOT</td><td class="mono"></td><td>상태 변경 시각</td></tr>
+      </tbody></table></section>
+<section id="C"><h2><span>C</span>제약조건, 인덱스, 트리거 목록</h2><p>제약조건 88개, 보조 인덱스 9개, 트리거 1개를 카탈로그에서 그대로 옮겼다. 외래키의 삭제 정책은 정의 열에서 확인할 수 있다.</p>
+    <table class="small"><thead><tr><th style="width:14%">테이블</th><th style="width:24%">이름</th><th style="width:11%">종류</th><th>정의</th></tr></thead><tbody>
+    <tr><td>ingestion_run</td><td class="mono">ingestion_run_complete_success</td><td>CHECK</td><td class="mono">CHECK (((status &lt;&gt; 'succeeded'::text) OR (expected_count = fetched_count)))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_expected_count_check</td><td>CHECK</td><td class="mono">CHECK ((expected_count &gt;= 0))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_failed_has_code</td><td>CHECK</td><td class="mono">CHECK (((status &lt;&gt; 'failed'::text) OR (error_code IS NOT NULL)))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_fetched_count_check</td><td>CHECK</td><td class="mono">CHECK ((fetched_count &gt;= 0))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_finish_state</td><td>CHECK</td><td class="mono">CHECK (((status = 'running'::text) = (finished_at IS NULL)))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_rejected_count_check</td><td>CHECK</td><td class="mono">CHECK ((rejected_count &gt;= 0))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_scope_key_check</td><td>CHECK</td><td class="mono">CHECK ((scope_key &lt;&gt; ''::text))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_service_check</td><td>CHECK</td><td class="mono">CHECK ((service = ANY (ARRAY['applyhome_announcement'::text, 'applyhome_unit_type'::text, 'molit_trade'::text, 'mois_region'::text, 'address_match'::text])))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_status_check</td><td>CHECK</td><td class="mono">CHECK ((status = ANY (ARRAY['running'::text, 'succeeded'::text, 'failed'::text])))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_time_order</td><td>CHECK</td><td class="mono">CHECK (((finished_at IS NULL) OR (finished_at &gt;= started_at)))</td></tr><tr><td>ingestion_run</td><td class="mono">ingestion_run_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>source_record</td><td class="mono">source_record_content_hash_check</td><td>CHECK</td><td class="mono">CHECK ((content_hash ~ '^[0-9a-f]{64}$'::text))</td></tr><tr><td>source_record</td><td class="mono">source_record_page_no_check</td><td>CHECK</td><td class="mono">CHECK ((page_no &gt;= 1))</td></tr><tr><td>source_record</td><td class="mono">source_record_row_no_check</td><td>CHECK</td><td class="mono">CHECK ((row_no &gt;= 1))</td></tr><tr><td>source_record</td><td class="mono">source_record_ingestion_run_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (ingestion_run_id) REFERENCES ingestion_run(id) ON UPDATE RESTRICT ON DELETE RESTRICT</td></tr><tr><td>source_record</td><td class="mono">source_record_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>source_record</td><td class="mono">source_record_position</td><td>UNIQUE</td><td class="mono">UNIQUE (ingestion_run_id, page_no, row_no)</td></tr><tr><td>region</td><td class="mono">region_level_check</td><td>CHECK</td><td class="mono">CHECK (((level &gt;= 1) AND (level &lt;= 4)))</td></tr><tr><td>region</td><td class="mono">region_not_own_parent</td><td>CHECK</td><td class="mono">CHECK ((parent_code IS DISTINCT FROM region_code))</td></tr><tr><td>region</td><td class="mono">region_parent_by_level</td><td>CHECK</td><td class="mono">CHECK (((level = 1) = (parent_code IS NULL)))</td></tr><tr><td>region</td><td class="mono">region_region_code_check</td><td>CHECK</td><td class="mono">CHECK ((region_code ~ '^[0-9]{10}$'::text))</td></tr><tr><td>region</td><td class="mono">region_last_source_record_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (last_source_record_id) REFERENCES source_record(id) ON DELETE RESTRICT</td></tr><tr><td>region</td><td class="mono">region_parent_code_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (parent_code) REFERENCES region(region_code) ON UPDATE RESTRICT ON DELETE RESTRICT</td></tr><tr><td>region</td><td class="mono">region_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (region_code)</td></tr><tr><td>announcement</td><td class="mono">announcement_contract_order</td><td>CHECK</td><td class="mono">CHECK (((contract_begin IS NULL) OR (contract_end IS NULL) OR (contract_begin &lt;= contract_end)))</td></tr><tr><td>announcement</td><td class="mono">announcement_house_manage_no_check</td><td>CHECK</td><td class="mono">CHECK (((house_manage_no)::text ~ '^[0-9]+$'::text))</td></tr><tr><td>announcement</td><td class="mono">announcement_house_secd_check</td><td>CHECK</td><td class="mono">CHECK ((house_secd = '01'::bpchar))</td></tr><tr><td>announcement</td><td class="mono">announcement_move_in_ym_check</td><td>CHECK</td><td class="mono">CHECK ((move_in_ym ~ '^[0-9]{4}(0[1-9]|1[0-2])$'::text))</td></tr><tr><td>announcement</td><td class="mono">announcement_notice_no_check</td><td>CHECK</td><td class="mono">CHECK (((notice_no)::text ~ '^[0-9]+$'::text))</td></tr><tr><td>announcement</td><td class="mono">announcement_receipt_order</td><td>CHECK</td><td class="mono">CHECK (((receipt_begin IS NULL) OR (receipt_end IS NULL) OR (receipt_begin &lt;= receipt_end)))</td></tr><tr><td>announcement</td><td class="mono">announcement_seen_order</td><td>CHECK</td><td class="mono">CHECK ((first_seen_at &lt;= last_seen_at))</td></tr><tr><td>announcement</td><td class="mono">announcement_source_check</td><td>CHECK</td><td class="mono">CHECK ((source = 'applyhome'::text))</td></tr><tr><td>announcement</td><td class="mono">announcement_special_order</td><td>CHECK</td><td class="mono">CHECK (((special_receipt_begin IS NULL) OR (special_receipt_end IS NULL) OR (special_receipt_begin &lt;= special_receipt_end)))</td></tr><tr><td>announcement</td><td class="mono">announcement_total_households_check</td><td>CHECK</td><td class="mono">CHECK ((total_households &gt;= 0))</td></tr><tr><td>announcement</td><td class="mono">announcement_last_source_record_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (last_source_record_id) REFERENCES source_record(id) ON DELETE RESTRICT</td></tr><tr><td>announcement</td><td class="mono">announcement_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>announcement</td><td class="mono">announcement_source_key</td><td>UNIQUE</td><td class="mono">UNIQUE (source, house_manage_no, notice_no)</td></tr><tr><td>unit_type</td><td class="mono">unit_type_area_evidence</td><td>CHECK</td><td class="mono">CHECK (((exclusive_area_status = 'unverified'::text) OR (exclusive_area_evidence IS NOT NULL)))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_area_order</td><td>CHECK</td><td class="mono">CHECK (((exclusive_area_m2 IS NULL) OR (supply_area_m2 IS NULL) OR (exclusive_area_m2 &lt;= supply_area_m2)))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_area_state</td><td>CHECK</td><td class="mono">CHECK (((exclusive_area_status = 'unverified'::text) = (exclusive_area_m2 IS NULL)))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_exclusive_area_m2_check</td><td>CHECK</td><td class="mono">CHECK ((exclusive_area_m2 &gt; (0)::numeric))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_exclusive_area_status_check</td><td>CHECK</td><td class="mono">CHECK ((exclusive_area_status = ANY (ARRAY['unverified'::text, 'inferred'::text, 'verified'::text])))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_max_price_won_check</td><td>CHECK</td><td class="mono">CHECK ((max_price_won &gt;= 0))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_model_no_check</td><td>CHECK</td><td class="mono">CHECK (((model_no)::text ~ '^[0-9]{2,3}$'::text))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_reported_general_households_check</td><td>CHECK</td><td class="mono">CHECK ((reported_general_households &gt;= 0))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_reported_special_households_check</td><td>CHECK</td><td class="mono">CHECK ((reported_special_households &gt;= 0))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_supply_area_m2_check</td><td>CHECK</td><td class="mono">CHECK ((supply_area_m2 &gt; (0)::numeric))</td></tr><tr><td>unit_type</td><td class="mono">unit_type_announcement_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (announcement_id) REFERENCES announcement(id) ON UPDATE RESTRICT ON DELETE RESTRICT</td></tr><tr><td>unit_type</td><td class="mono">unit_type_last_source_record_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (last_source_record_id) REFERENCES source_record(id) ON DELETE RESTRICT</td></tr><tr><td>unit_type</td><td class="mono">unit_type_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>unit_type</td><td class="mono">unit_type_model_key</td><td>UNIQUE</td><td class="mono">UNIQUE (announcement_id, model_no)</td></tr><tr><td>allocation</td><td class="mono">allocation_household_count_check</td><td>CHECK</td><td class="mono">CHECK ((household_count &gt;= 0))</td></tr><tr><td>allocation</td><td class="mono">allocation_supply_category_check</td><td>CHECK</td><td class="mono">CHECK ((supply_category = ANY (ARRAY['general'::text, 'special_multichild'::text, 'special_newlywed'::text, 'special_first_life'::text, 'special_old_parent'::text, 'special_institution'::text, 'special_transfer'::text, 'special_youth'::text, 'special_newborn'::text, 'special_etc'::text])))</td></tr><tr><td>allocation</td><td class="mono">allocation_last_source_record_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (last_source_record_id) REFERENCES source_record(id) ON DELETE RESTRICT</td></tr><tr><td>allocation</td><td class="mono">allocation_unit_type_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (unit_type_id) REFERENCES unit_type(id) ON UPDATE RESTRICT ON DELETE CASCADE</td></tr><tr><td>allocation</td><td class="mono">allocation_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (unit_type_id, supply_category)</td></tr><tr><td>address_match</td><td class="mono">address_match_method_check</td><td>CHECK</td><td class="mono">CHECK ((method = ANY (ARRAY['juso_api'::text, 'region_name_rule'::text, 'manual'::text])))</td></tr><tr><td>address_match</td><td class="mono">address_match_region_state</td><td>CHECK</td><td class="mono">CHECK (((status = 'matched'::text) = (region_code IS NOT NULL)))</td></tr><tr><td>address_match</td><td class="mono">address_match_status_check</td><td>CHECK</td><td class="mono">CHECK ((status = ANY (ARRAY['matched'::text, 'unmatched'::text, 'ambiguous'::text])))</td></tr><tr><td>address_match</td><td class="mono">address_match_announcement_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (announcement_id) REFERENCES announcement(id) ON DELETE RESTRICT</td></tr><tr><td>address_match</td><td class="mono">address_match_region_code_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (region_code) REFERENCES region(region_code) ON DELETE RESTRICT</td></tr><tr><td>address_match</td><td class="mono">address_match_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_build_year_check</td><td>CHECK</td><td class="mono">CHECK (((build_year &gt;= 1900) AND (build_year &lt;= 2100)))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_cancel_date</td><td>CHECK</td><td class="mono">CHECK (((cancellation_date IS NULL) OR ((cancellation_status = 'reported_cancelled'::text) AND (cancellation_date &gt;= deal_date))))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_cancellation_status_check</td><td>CHECK</td><td class="mono">CHECK ((cancellation_status = ANY (ARRAY['not_reported'::text, 'reported_cancelled'::text, 'unknown'::text])))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_exclusive_area_m2_check</td><td>CHECK</td><td class="mono">CHECK ((exclusive_area_m2 &gt; (0)::numeric))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_occurrence_no_check</td><td>CHECK</td><td class="mono">CHECK ((occurrence_no &gt;= 1))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_price_won_check</td><td>CHECK</td><td class="mono">CHECK ((price_won &gt; 0))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_run_order</td><td>CHECK</td><td class="mono">CHECK ((first_seen_run_id &lt;= last_seen_run_id))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_scope_month</td><td>CHECK</td><td class="mono">CHECK (((deal_ym)::text = to_char((deal_date)::timestamp with time zone, 'YYYYMM'::text)))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_scope_region</td><td>CHECK</td><td class="mono">CHECK (((sgg_code)::text = "left"((region_code)::text, 5)))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_trade_fingerprint_check</td><td>CHECK</td><td class="mono">CHECK ((trade_fingerprint ~ '^[0-9a-f]{64}$'::text))</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_first_seen_run_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (first_seen_run_id) REFERENCES ingestion_run(id) ON DELETE RESTRICT</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_last_seen_run_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (last_seen_run_id) REFERENCES ingestion_run(id) ON DELETE RESTRICT</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_last_source_record_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (last_source_record_id) REFERENCES source_record(id) ON DELETE RESTRICT</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_region_code_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (region_code) REFERENCES region(region_code) ON UPDATE RESTRICT ON DELETE RESTRICT</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_identity</td><td>UNIQUE</td><td class="mono">UNIQUE (trade_fingerprint, occurrence_no)</td></tr><tr><td>app_user</td><td class="mono">app_user_login_id_check</td><td>CHECK</td><td class="mono">CHECK ((login_id ~ '^[a-z0-9_.-]{3,40}$'::text))</td></tr><tr><td>app_user</td><td class="mono">app_user_password_hash_check</td><td>CHECK</td><td class="mono">CHECK ((length(password_hash) &gt;= 20))</td></tr><tr><td>app_user</td><td class="mono">app_user_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>app_user</td><td class="mono">app_user_login_key</td><td>UNIQUE</td><td class="mono">UNIQUE (login_id)</td></tr><tr><td>watchlist</td><td class="mono">watchlist_status_check</td><td>CHECK</td><td class="mono">CHECK ((status = ANY (ARRAY['interested'::text, 'reviewing'::text, 'applied'::text, 'dropped'::text])))</td></tr><tr><td>watchlist</td><td class="mono">watchlist_time_order</td><td>CHECK</td><td class="mono">CHECK ((created_at &lt;= updated_at))</td></tr><tr><td>watchlist</td><td class="mono">watchlist_announcement_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (announcement_id) REFERENCES announcement(id) ON DELETE RESTRICT</td></tr><tr><td>watchlist</td><td class="mono">watchlist_app_user_id_fkey</td><td>FOREIGN KEY</td><td class="mono">FOREIGN KEY (app_user_id) REFERENCES app_user(id) ON DELETE CASCADE</td></tr><tr><td>watchlist</td><td class="mono">watchlist_pkey</td><td>PRIMARY KEY</td><td class="mono">PRIMARY KEY (id)</td></tr><tr><td>watchlist</td><td class="mono">watchlist_user_announcement</td><td>UNIQUE</td><td class="mono">UNIQUE (app_user_id, announcement_id)</td></tr>
+    <tr><td>ingestion_run</td><td class="mono">ingestion_run_scope_latest</td><td>INDEX</td><td class="mono">btree (scope_key, finished_at DESC, id DESC) WHERE (status = 'succeeded'::text)</td></tr><tr><td>source_record</td><td class="mono">source_record_latest</td><td>INDEX</td><td class="mono">btree (external_key, observed_at DESC, id DESC)</td></tr><tr><td>region</td><td class="mono">region_full_name</td><td>INDEX</td><td class="mono">btree (full_name)</td></tr><tr><td>region</td><td class="mono">region_parent</td><td>INDEX</td><td class="mono">btree (parent_code)</td></tr><tr><td>announcement</td><td class="mono">announcement_receipt</td><td>INDEX</td><td class="mono">btree (receipt_begin)</td></tr><tr><td>unit_type</td><td class="mono">unit_type_price</td><td>INDEX</td><td class="mono">btree (announcement_id, max_price_won)</td></tr><tr><td>address_match</td><td class="mono">address_match_one_current</td><td>INDEX</td><td class="mono">UNIQUE btree (announcement_id) WHERE is_current</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_compare</td><td>INDEX</td><td class="mono">btree (region_code, deal_date, exclusive_area_m2)</td></tr><tr><td>apartment_trade</td><td class="mono">apartment_trade_scope</td><td>INDEX</td><td class="mono">btree (sgg_code, deal_ym)</td></tr>
+    <tr><td>address_match</td><td class="mono">address_match_level</td><td>TRIGGER</td><td class="mono">CREATE TRIGGER address_match_level BEFORE INSERT OR UPDATE OF region_code ON public.address_match FOR EACH ROW EXECUTE FUNCTION address_match_check_level()</td></tr>
+    </tbody></table></section>
+<section id="D"><h2><span>D</span>전체 DDL</h2><p>마이그레이션 001부터 007까지의 원문이다. <code>npm run db:migrate</code>로 번호 순서대로 적용하며, 파일 하나를 하나의 트랜잭션으로 실행한다.</p><h3>001_ingestion.sql</h3><pre class="code">-- 001 · 수집 실행과 원본 관측
+-- 업무 객체(공고·거래)와 "언제 무엇을 받아왔는가"를 분리한다.
+-- 한 번의 API 수집 = ingestion_run 1행, 응답 안의 항목 1개 = source_record 1행.
+
+CREATE TABLE ingestion_run (
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  service         text        NOT NULL
+                  CHECK (service IN ('applyhome_announcement', 'applyhome_unit_type', 'molit_trade', 'mois_region', 'address_match')),
+  -- 같은 범위의 수집을 묶는 키. 예) molit_trade:11620:202608, applyhome_unit_type:2026000426:2026000426
+  scope_key       text        NOT NULL CHECK (scope_key &lt;&gt; ''),
+  scope           jsonb       NOT NULL DEFAULT '{}'::jsonb,   -- 인증키를 제외한 요청 조건
+  started_at      timestamptz NOT NULL DEFAULT now(),
+  finished_at     timestamptz,
+  status          text        NOT NULL DEFAULT 'running'
+                  CHECK (status IN ('running', 'succeeded', 'failed')),
+  expected_count  integer     CHECK (expected_count &gt;= 0),     -- API가 알려준 전체 건수
+  fetched_count   integer     CHECK (fetched_count &gt;= 0),      -- 실제 받은 행 수
+  rejected_count  integer     CHECK (rejected_count &gt;= 0),     -- 원본은 보존했지만 정규화에 실패한 행 수
+  error_code      text,
+  error_message   text,
+  -- 상태 조합 제한: 실행 중이면 종료 시각이 없고, 끝났으면 반드시 있다.
+  CONSTRAINT ingestion_run_finish_state CHECK ((status = 'running') = (finished_at IS NULL)),
+  CONSTRAINT ingestion_run_failed_has_code CHECK (status &lt;&gt; 'failed' OR error_code IS NOT NULL),
+  -- 성공으로 기록하려면 받은 행 수가 전체 건수와 같아야 한다(부분 수집을 성공으로 남기지 않음).
+  CONSTRAINT ingestion_run_complete_success CHECK (status &lt;&gt; 'succeeded' OR expected_count = fetched_count),
+  CONSTRAINT ingestion_run_time_order CHECK (finished_at IS NULL OR finished_at &gt;= started_at)
+);
+
+-- "범위별 최신 성공 수집"을 찾는 질의(비교 가능 여부 판정)에 사용
+CREATE INDEX ingestion_run_scope_latest ON ingestion_run (scope_key, finished_at DESC, id DESC) WHERE status = 'succeeded';
+
+CREATE TABLE source_record (
+  id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ingestion_run_id  bigint      NOT NULL REFERENCES ingestion_run (id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+  endpoint          text        NOT NULL,
+  external_key      text        NOT NULL,   -- 원천 기준의 식별 후보(공고키, 지역코드, 거래 지문 등)
+  page_no           integer     NOT NULL CHECK (page_no &gt;= 1),
+  row_no            integer     NOT NULL CHECK (row_no &gt;= 1),
+  payload           jsonb       NOT NULL,   -- 응답 항목 원문(정규화 실패 시 재처리 근거)
+  content_hash      char(64)    NOT NULL CHECK (content_hash ~ '^[0-9a-f]{64}$'),
+  observed_at       timestamptz NOT NULL,
+  -- 한 실행 안에서 같은 페이지·같은 위치의 항목은 하나뿐
+  CONSTRAINT source_record_position UNIQUE (ingestion_run_id, page_no, row_no)
+);
+
+-- 같은 원천 객체의 "최신 관측" 선택: external_key별 observed_at DESC, id DESC(동시각 동률 해소)
+CREATE INDEX source_record_latest ON source_record (external_key, observed_at DESC, id DESC);
+</pre><h3>002_region.sql</h3><pre class="code">-- 002 · 법정동 지역 (행정안전부 법정동코드)
+-- 한 행 = 법정동 코드 체계의 지역 1개(시도/시군구/읍면동/리). 자기참조 FK로 계층을 표현한다.
+
+CREATE TABLE region (
+  region_code     char(10)  PRIMARY KEY CHECK (region_code ~ '^[0-9]{10}$'),
+  parent_code     char(10)  REFERENCES region (region_code) ON UPDATE RESTRICT ON DELETE RESTRICT,
+  name            text      NOT NULL,            -- 최하위 명칭(예: 봉천동)
+  full_name       text      NOT NULL,            -- 전체 명칭(예: 서울특별시 관악구 봉천동)
+  level           smallint  NOT NULL CHECK (level BETWEEN 1 AND 4),  -- 1 시도, 2 시군구, 3 읍면동, 4 리
+  sgg_code        char(5)   GENERATED ALWAYS AS (left(region_code, 5)) STORED,  -- 실거래 조회 단위(LAWD_CD)
+  adopted_on      date,                          -- 생성일(adpt_de)
+  last_source_record_id bigint REFERENCES source_record (id) ON DELETE RESTRICT,
+  -- 시도는 부모가 없고, 그 외 단계는 부모가 있어야 한다.
+  CONSTRAINT region_parent_by_level CHECK ((level = 1) = (parent_code IS NULL)),
+  CONSTRAINT region_not_own_parent CHECK (parent_code IS DISTINCT FROM region_code)
+);
+
+CREATE INDEX region_parent ON region (parent_code);
+CREATE INDEX region_full_name ON region (full_name);
+</pre><h3>003_announcement.sql</h3><pre class="code">-- 003 · 청약 공고 → 주택형 → 공급 세부유형, 공고 주소의 지역 매칭
+-- 공고·주택형은 삭제하지 않는다(관심 목록·비교 이력이 참조). 원천에서 사라지면 last_seen_at으로 판단한다.
+
+CREATE TABLE announcement (
+  id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  source                text        NOT NULL DEFAULT 'applyhome' CHECK (source IN ('applyhome')),
+  house_manage_no       varchar(20) NOT NULL CHECK (house_manage_no ~ '^[0-9]+$'),  -- 주택관리번호(문자열 보존)
+  notice_no             varchar(20) NOT NULL CHECK (notice_no ~ '^[0-9]+$'),        -- 공고번호
+  name                  text        NOT NULL,
+  house_secd            char(2)     NOT NULL CHECK (house_secd = '01'),  -- 현재 범위: APT 일반 공고만
+  house_dtl_secd        varchar(2),                  -- 민영/국민 구분 코드
+  house_dtl_secd_name   text,
+  supply_address        text,                        -- 공급위치 원문
+  supply_zip            varchar(7),                  -- 우편번호(구 6자리·신 5자리 혼재)
+  subscription_area_code varchar(5),                 -- 청약홈 공급지역코드(법정동 코드가 아님)
+  subscription_area_name text,
+  total_households      integer     CHECK (total_households &gt;= 0),
+  notice_date           date,                        -- 모집공고일
+  special_receipt_begin date,
+  special_receipt_end   date,
+  receipt_begin         date,
+  receipt_end           date,
+  winner_date           date,                        -- 당첨자 발표일
+  contract_begin        date,
+  contract_end          date,
+  move_in_ym            char(6)     CHECK (move_in_ym ~ '^[0-9]{4}(0[1-9]|1[0-2])$'),
+  notice_url            text,
+  homepage_url          text,
+  content_hash          char(64)    NOT NULL,        -- 업무 필드 변경 감지
+  first_seen_at         timestamptz NOT NULL DEFAULT now(),
+  last_seen_at          timestamptz NOT NULL DEFAULT now(),
+  content_changed_at    timestamptz NOT NULL DEFAULT now(),
+  last_source_record_id bigint      NOT NULL REFERENCES source_record (id) ON DELETE RESTRICT,
+  -- 대리키를 쓰더라도 같은 원천 공고의 중복 행을 막는 업무 키
+  CONSTRAINT announcement_source_key UNIQUE (source, house_manage_no, notice_no),
+  CONSTRAINT announcement_receipt_order  CHECK (receipt_begin IS NULL OR receipt_end IS NULL OR receipt_begin &lt;= receipt_end),
+  CONSTRAINT announcement_special_order  CHECK (special_receipt_begin IS NULL OR special_receipt_end IS NULL OR special_receipt_begin &lt;= special_receipt_end),
+  CONSTRAINT announcement_contract_order CHECK (contract_begin IS NULL OR contract_end IS NULL OR contract_begin &lt;= contract_end),
+  CONSTRAINT announcement_seen_order     CHECK (first_seen_at &lt;= last_seen_at)
+);
+
+CREATE INDEX announcement_receipt ON announcement (receipt_begin);
+
+CREATE TABLE unit_type (
+  id                       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  announcement_id          bigint       NOT NULL REFERENCES announcement (id) ON UPDATE RESTRICT ON DELETE RESTRICT,
+  model_no                 varchar(3)   NOT NULL CHECK (model_no ~ '^[0-9]{2,3}$'),  -- '01'의 앞자리 0 보존
+  house_type               text         NOT NULL,          -- 주택형 원문(예: 084.8786A)
+  supply_area_m2           numeric(9,4) CHECK (supply_area_m2 &gt; 0),     -- 주택공급면적
+  exclusive_area_m2        numeric(9,4) CHECK (exclusive_area_m2 &gt; 0),  -- 주거전용면적(확인/추정된 경우만)
+  -- unverified: 근거 없음 / inferred: 주택형 표기+면적비 규칙으로 추정 / verified: 원 공고문 등으로 확인
+  exclusive_area_status    text         NOT NULL DEFAULT 'unverified'
+                           CHECK (exclusive_area_status IN ('unverified', 'inferred', 'verified')),
+  exclusive_area_evidence  text,
+  max_price_won            bigint       CHECK (max_price_won &gt;= 0),     -- 분양최고금액(원)
+  max_price_raw            text,                                         -- 원천 값(만원) 원문
+  reported_general_households integer   CHECK (reported_general_households &gt;= 0),  -- 원천의 일반공급 세대수
+  reported_special_households integer   CHECK (reported_special_households &gt;= 0),  -- 원천의 특별공급 합계(파생 합계, 집계에 쓰지 않음)
+  content_hash             char(64)     NOT NULL,
+  last_seen_at             timestamptz  NOT NULL DEFAULT now(),
+  last_source_record_id    bigint       NOT NULL REFERENCES source_record (id) ON DELETE RESTRICT,
+  CONSTRAINT unit_type_model_key UNIQUE (announcement_id, model_no),
+  -- 전용면적 값과 확인 상태는 함께 움직인다.
+  CONSTRAINT unit_type_area_state CHECK ((exclusive_area_status = 'unverified') = (exclusive_area_m2 IS NULL)),
+  CONSTRAINT unit_type_area_evidence CHECK (exclusive_area_status = 'unverified' OR exclusive_area_evidence IS NOT NULL),
+  -- 전용면적은 공급면적보다 클 수 없다(둘 다 알려진 경우).
+  CONSTRAINT unit_type_area_order CHECK (exclusive_area_m2 IS NULL OR supply_area_m2 IS NULL OR exclusive_area_m2 &lt;= supply_area_m2)
+);
+
+CREATE INDEX unit_type_price ON unit_type (announcement_id, max_price_won);
+
+-- 공급 세부유형: "말단" 유형만 저장한다(일반 + 특별공급 세부유형).
+-- 특별공급 합계는 unit_type.reported_special_households에 원문으로만 두고, 합계와 세부유형을 함께 더하지 않는다.
+CREATE TABLE allocation (
+  unit_type_id          bigint   NOT NULL REFERENCES unit_type (id) ON UPDATE RESTRICT ON DELETE CASCADE,
+  supply_category       text     NOT NULL CHECK (supply_category IN (
+                          'general',
+                          'special_multichild', 'special_newlywed', 'special_first_life', 'special_old_parent',
+                          'special_institution', 'special_transfer', 'special_youth', 'special_newborn', 'special_etc')),
+  household_count       integer  NOT NULL CHECK (household_count &gt;= 0),  -- 0은 "0세대 공급", 미제공은 행 없음
+  last_source_record_id bigint   NOT NULL REFERENCES source_record (id) ON DELETE RESTRICT,
+  PRIMARY KEY (unit_type_id, supply_category)
+);
+
+-- 공고 주소 → 법정동 매칭 시도 1회. 과거 시도는 보존하고 현재 결과는 공고당 최대 1건.
+CREATE TABLE address_match (
+  id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  announcement_id  bigint      NOT NULL REFERENCES announcement (id) ON DELETE RESTRICT,
+  raw_address      text        NOT NULL,
+  method           text        NOT NULL CHECK (method IN ('juso_api', 'region_name_rule', 'manual')),
+  status           text        NOT NULL CHECK (status IN ('matched', 'unmatched', 'ambiguous')),
+  region_code      char(10)    REFERENCES region (region_code) ON DELETE RESTRICT,
+  evidence         jsonb       NOT NULL DEFAULT '{}'::jsonb,   -- 후보 목록, API 응답 요약, 확인자 메모
+  matched_at       timestamptz NOT NULL DEFAULT now(),
+  is_current       boolean     NOT NULL DEFAULT true,
+  -- 매칭 성공일 때만 지역이 있고, 그 지역은 법정동(읍면동) 단계여야 한다(아래 트리거가 단계 확인).
+  CONSTRAINT address_match_region_state CHECK ((status = 'matched') = (region_code IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX address_match_one_current ON address_match (announcement_id) WHERE is_current;
+
+-- 행 단위 CHECK로는 다른 테이블(region.level)을 볼 수 없으므로 트리거로 확인한다.
+CREATE FUNCTION address_match_check_level() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.region_code IS NOT NULL AND (SELECT level FROM region WHERE region_code = NEW.region_code) &lt; 3 THEN
+    RAISE EXCEPTION 'address_match.region_code(%)는 읍면동 이하 법정동이어야 합니다', NEW.region_code
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE TRIGGER address_match_level BEFORE INSERT OR UPDATE OF region_code ON address_match
+  FOR EACH ROW EXECUTE FUNCTION address_match_check_level();
+</pre><h3>004_trade.sql</h3><pre class="code">-- 004 · 아파트 매매 실거래 (국토교통부)
+-- 거래는 공고에 종속되지 않은 독립 사실이다. announcement_id를 두지 않는다.
+--
+-- 식별 문제: 원천은 거래 고유 ID를 제공하지 않는다(aptSeq는 단지 일련번호).
+--   · trade_fingerprint = 변하지 않는 거래 속성(단지·동·층·면적·계약일·금액·지번)의 해시
+--   · 같은 지문이 한 번의 완전한 수집(시군구·계약월) 안에 k번 나오면 occurrence_no = 1..k 로 별개 거래로 보존
+--   → 같은 응답 재적재: (지문, 순번)이 같으므로 업무 행 증가 없음
+--   → 해제(취소) 표시: 지문에 포함하지 않으므로 같은 행의 상태만 갱신
+--   → 금액·날짜 정정: 지문이 달라져 새 행. 이전 행은 최신 수집에서 사라졌다고 표시(is_present_in_latest=false), 삭제하지 않음
+--   가격·날짜·면적이 같다는 이유만으로 두 거래를 하나로 합치지 않는다.
+
+CREATE TABLE apartment_trade (
+  id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  region_code           char(10)     NOT NULL REFERENCES region (region_code) ON UPDATE RESTRICT ON DELETE RESTRICT,
+  sgg_code              char(5)      NOT NULL,   -- 수집 범위(LAWD_CD)
+  deal_ym               char(6)      NOT NULL,   -- 수집 범위(DEAL_YMD)
+  apt_seq               text,                    -- 단지 일련번호(거래 ID 아님)
+  apartment_name        text         NOT NULL,
+  apt_dong              text,
+  jibun                 text,
+  floor                 smallint,
+  build_year            smallint     CHECK (build_year BETWEEN 1900 AND 2100),
+  deal_date             date         NOT NULL,
+  price_won             bigint       NOT NULL CHECK (price_won &gt; 0),
+  exclusive_area_m2     numeric(8,4) NOT NULL CHECK (exclusive_area_m2 &gt; 0),
+  cancellation_status   text         NOT NULL CHECK (cancellation_status IN ('not_reported', 'reported_cancelled', 'unknown')),
+  cancellation_date     date,
+  registration_date     date,                    -- 등기일자(rgstDate), 미제공은 NULL
+  dealing_type          text,                    -- 중개/직거래
+  trade_fingerprint     char(64)     NOT NULL CHECK (trade_fingerprint ~ '^[0-9a-f]{64}$'),
+  occurrence_no         smallint     NOT NULL CHECK (occurrence_no &gt;= 1),
+  first_seen_run_id     bigint       NOT NULL REFERENCES ingestion_run (id) ON DELETE RESTRICT,
+  last_seen_run_id      bigint       NOT NULL REFERENCES ingestion_run (id) ON DELETE RESTRICT,
+  is_present_in_latest  boolean      NOT NULL DEFAULT true,
+  last_source_record_id bigint       NOT NULL REFERENCES source_record (id) ON DELETE RESTRICT,
+  CONSTRAINT apartment_trade_identity UNIQUE (trade_fingerprint, occurrence_no),
+  CONSTRAINT apartment_trade_scope_region CHECK (sgg_code = left(region_code, 5)),
+  CONSTRAINT apartment_trade_scope_month  CHECK (deal_ym = to_char(deal_date, 'YYYYMM')),
+  -- 해제일은 해제로 표시된 거래에만 존재하고 계약일 이후여야 한다.
+  CONSTRAINT apartment_trade_cancel_date CHECK (cancellation_date IS NULL OR (cancellation_status = 'reported_cancelled' AND cancellation_date &gt;= deal_date)),
+  CONSTRAINT apartment_trade_run_order CHECK (first_seen_run_id &lt;= last_seen_run_id)
+);
+
+-- 비교 질의: 같은 법정동 → 계약일 범위 → 전용면적 범위 (3차에서 EXPLAIN으로 전후 비교 예정)
+CREATE INDEX apartment_trade_compare ON apartment_trade (region_code, deal_date, exclusive_area_m2);
+-- 수집 범위 단위 갱신(최신 수집에서 사라진 거래 표시)
+CREATE INDEX apartment_trade_scope ON apartment_trade (sgg_code, deal_ym);
+</pre><h3>005_member.sql</h3><pre class="code">-- 005 · 회원과 관심 공고 (2차: 경량 범위 — 스키마와 수작업 시드만, 화면·인증은 최종 단계)
+
+CREATE TABLE app_user (
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  login_id       text        NOT NULL CHECK (login_id ~ '^[a-z0-9_.-]{3,40}$'),  -- 소문자로 정규화하여 저장
+  password_hash  text        NOT NULL CHECK (length(password_hash) &gt;= 20),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT app_user_login_key UNIQUE (login_id)
+);
+
+-- 회원–공고 N:M 해소. 회원이 탈퇴하면 그 회원의 관심 목록만 함께 삭제되고 공고는 남는다.
+CREATE TABLE watchlist (
+  id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  app_user_id      bigint      NOT NULL REFERENCES app_user (id) ON DELETE CASCADE,
+  announcement_id  bigint      NOT NULL REFERENCES announcement (id) ON DELETE RESTRICT,
+  status           text        NOT NULL DEFAULT 'interested'
+                   CHECK (status IN ('interested', 'reviewing', 'applied', 'dropped')),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT watchlist_user_announcement UNIQUE (app_user_id, announcement_id),
+  CONSTRAINT watchlist_time_order CHECK (created_at &lt;= updated_at)
+);
+</pre><h3>006_comparison.sql</h3><pre class="code">-- 006 · 주택형별 비교 가능 상태와 참고 거래 요약
+-- 네 가지 상태를 SQL 한 곳에서 판정하여 화면·보고서가 같은 기준을 쓰게 한다.
+--   not_comparable : 전용면적 또는 공고 주소의 법정동을 확인하지 못해 비교 불가
+--   not_collected  : 비교 기간에 필요한 (시군구, 계약월) 거래 수집이 아직 없거나 실패
+--   no_trades      : 조건을 모두 확인했고 해당 거래가 0건
+--   comparable     : 비교 가능한 거래가 존재
+-- 결과는 선택한 거래 표본의 요약이며 청약 자격·당첨 가능성·수익을 계산한 것이 아니다.
+
+-- 기준일 기준 비교 기간: 12개월 전 같은 날 ~ 기준일 전날
+CREATE FUNCTION comparison_period(p_as_of date)
+RETURNS TABLE (period_start date, period_end date, required_months text[])
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT (p_as_of - interval '12 months')::date,
+         p_as_of - 1,
+         ARRAY(SELECT to_char(m, 'YYYYMM')
+               FROM generate_series(date_trunc('month', p_as_of - interval '12 months'),
+                                    date_trunc('month', p_as_of - 1), interval '1 month') AS m
+               ORDER BY m)
+$$;
+
+-- p_as_of가 NULL이면 각 공고의 모집공고일을 기준일로 쓴다(공고 당시 사용자가 볼 수 있었던 거래만 비교).
+CREATE FUNCTION unit_comparison(p_as_of date DEFAULT NULL, p_tolerance numeric DEFAULT 0.05)
+RETURNS TABLE (
+  unit_type_id        bigint,
+  announcement_id     bigint,
+  as_of_date          date,
+  comparison_status   text,
+  status_reason       text,
+  region_code         char(10),
+  period_start        date,
+  period_end          date,
+  area_min_m2         numeric,
+  area_max_m2         numeric,
+  area_basis          text,
+  trade_count         bigint,     -- 비교 불가·미수집이면 NULL, 확인했으나 없으면 0
+  median_price_won    numeric,    -- 0건이면 NULL
+  missing_months      text[],
+  last_collected_at   timestamptz
+)
+LANGUAGE sql STABLE AS $$
+  WITH base AS (
+    SELECT u.id AS unit_type_id, u.announcement_id, coalesce(p_as_of, a.notice_date) AS as_of,
+           u.exclusive_area_m2, u.exclusive_area_status,
+           am.status AS address_status, am.region_code,
+           u.exclusive_area_m2 * (1 - p_tolerance) AS area_min,
+           u.exclusive_area_m2 * (1 + p_tolerance) AS area_max
+    FROM unit_type u
+    JOIN announcement a ON a.id = u.announcement_id
+    -- LEFT JOIN: 주소 매칭 기록이 없는 공고도 "비교 불가"로 결과에 남겨야 한다.
+    LEFT JOIN address_match am ON am.announcement_id = u.announcement_id AND am.is_current
+  ),
+  periods AS (
+    SELECT b.*, p.period_start, p.period_end, p.required_months,
+           -- address_status가 NULL(매칭 기록 없음)이면 '= matched'는 NULL이 되어 NOT도 NULL → CASE를 빠져나간다.
+           -- 3값 논리를 피하려고 IS NOT DISTINCT FROM으로 항상 true/false가 되게 한다.
+           b.exclusive_area_m2 IS NOT NULL AND b.address_status IS NOT DISTINCT FROM 'matched' AND b.as_of IS NOT NULL AS identifiable
+    FROM base b
+    LEFT JOIN LATERAL comparison_period(b.as_of) p ON b.as_of IS NOT NULL
+  ),
+  coverage AS (
+    SELECT p.unit_type_id,
+           ARRAY(SELECT m FROM unnest(p.required_months) AS m
+                 WHERE NOT EXISTS (SELECT 1 FROM ingestion_run r
+                                   WHERE r.status = 'succeeded'
+                                     AND r.scope_key = 'molit_trade:' || left(p.region_code, 5) || ':' || m)
+                 ORDER BY m) AS missing,
+           (SELECT max(r.finished_at) FROM ingestion_run r
+             WHERE r.status = 'succeeded'
+               AND r.scope_key = ANY (SELECT 'molit_trade:' || left(p.region_code, 5) || ':' || m FROM unnest(p.required_months) AS m)) AS last_ok
+    FROM periods p
+    WHERE p.region_code IS NOT NULL AND p.required_months IS NOT NULL
+  ),
+  stats AS (
+    SELECT p.unit_type_id,
+           count(t.id) AS n,
+           percentile_cont(0.5) WITHIN GROUP (ORDER BY t.price_won) AS median
+    FROM periods p
+    -- 조건을 ON에 두어 거래가 0건인 주택형도 n = 0 으로 남긴다(WHERE에 두면 행이 사라짐).
+    LEFT JOIN apartment_trade t
+           ON t.region_code = p.region_code
+          AND t.deal_date BETWEEN p.period_start AND p.period_end
+          AND t.exclusive_area_m2 BETWEEN p.area_min AND p.area_max
+          AND t.cancellation_status = 'not_reported'   -- 해제 거래·해제 여부 미확인 거래 제외
+          AND t.is_present_in_latest                   -- 최신 수집에서 사라진(정정 전) 거래 제외
+    WHERE p.identifiable
+    GROUP BY p.unit_type_id
+  )
+  SELECT p.unit_type_id, p.announcement_id, p.as_of,
+         CASE
+           WHEN NOT p.identifiable THEN 'not_comparable'
+           WHEN cardinality(c.missing) &gt; 0 THEN 'not_collected'
+           WHEN s.n = 0 THEN 'no_trades'
+           ELSE 'comparable'
+         END,
+         CASE
+           WHEN p.as_of IS NULL THEN '기준일(모집공고일) 없음'
+           WHEN p.exclusive_area_m2 IS NULL AND p.address_status IS DISTINCT FROM 'matched' THEN '전용면적·주소 미확인'
+           WHEN p.exclusive_area_m2 IS NULL THEN '전용면적 미확인'
+           WHEN p.address_status IS NULL THEN '주소 매칭 기록 없음'
+           WHEN p.address_status &lt;&gt; 'matched' THEN '주소 매칭 ' || p.address_status
+           WHEN cardinality(c.missing) &gt; 0 THEN '거래 미수집 ' || cardinality(c.missing) || '개월'
+           WHEN s.n = 0 THEN '조건에 맞는 거래 0건'
+           ELSE '비교 가능'
+         END,
+         p.region_code, p.period_start, p.period_end,
+         round(p.area_min, 4), round(p.area_max, 4), p.exclusive_area_status,
+         CASE WHEN p.identifiable AND cardinality(c.missing) = 0 THEN s.n END,
+         CASE WHEN p.identifiable AND cardinality(c.missing) = 0 AND s.n &gt; 0 THEN s.median::numeric END,
+         c.missing, c.last_ok
+  FROM periods p
+  LEFT JOIN coverage c USING (unit_type_id)
+  LEFT JOIN stats s USING (unit_type_id)
+$$;
+</pre><h3>007_comments.sql</h3><pre class="code">-- 007 · 데이터 사전: 테이블 "한 행의 의미"와 컬럼 의미·단위·NULL 의미·API 원천 필드를 카탈로그에 기록한다.
+-- 별첨 데이터 사전은 이 주석에서 자동 생성한다(scripts/data-dictionary.ts).
+-- 표기: [API: 필드] 원천 응답 필드, [NULL] NULL의 의미, [단위] 단위·정밀도
+
+COMMENT ON TABLE ingestion_run   IS '[핵심] 한 행 = 공공 API 수집 실행 1회(범위 1개). 성공·실패와 건수를 남겨 미수집과 0건을 구분한다.';
+COMMENT ON COLUMN ingestion_run.scope_key      IS '수집 범위 키. 예) molit_trade:11620:202608. 비교 가능 여부(미수집) 판정에 사용';
+COMMENT ON COLUMN ingestion_run.status         IS 'running / succeeded / failed. succeeded는 expected_count = fetched_count일 때만 허용';
+COMMENT ON COLUMN ingestion_run.expected_count IS 'API가 알려 준 전체 건수(청약홈 matchCount, 실거래 totalCount). [NULL] 수집 단계에서 실패';
+COMMENT ON COLUMN ingestion_run.fetched_count  IS '실제로 받은 행 수';
+COMMENT ON COLUMN ingestion_run.rejected_count IS '원본은 보존했지만 정규화·참조 검사에 실패해 업무 테이블에 넣지 않은 행 수';
+COMMENT ON COLUMN ingestion_run.error_code     IS '실패 코드(API 코드 또는 PostgreSQL SQLSTATE). [NULL] 실패가 아님';
+
+COMMENT ON TABLE source_record IS '[핵심] 한 행 = 한 수집 실행에서 관측한 원천 항목 1개(원문 JSON). 재수집할 때마다 새 관측이 쌓인다.';
+COMMENT ON COLUMN source_record.external_key IS '원천 기준 식별 후보. 공고 applyhome:주택관리번호:공고번호, 주택형 +:모델번호, 거래 molit:거래지문';
+COMMENT ON COLUMN source_record.payload      IS '응답 항목 원문(인증키 제외). 정규화 오류 재처리·출처 추적 근거';
+COMMENT ON COLUMN source_record.content_hash IS '원문의 SHA-256(키 정렬 JSON). 관측 간 변경 여부 비교';
+
+COMMENT ON TABLE region IS '[핵심] 한 행 = 법정동 코드 체계의 지역 1개(시도·시군구·읍면동·리). 자기참조로 계층 표현.';
+COMMENT ON COLUMN region.region_code IS '법정동 코드 10자리 [API: region_cd]';
+COMMENT ON COLUMN region.parent_code IS '상위 지역 [API: locathigh_cd]. [NULL] 시도(최상위)';
+COMMENT ON COLUMN region.full_name   IS '전체 명칭 [API: locatadd_nm]. 공고 주소 접두 일치 매칭에 사용';
+COMMENT ON COLUMN region.level       IS '1 시도, 2 시군구, 3 읍면동, 4 리(코드 자릿수 규칙으로 계산)';
+COMMENT ON COLUMN region.sgg_code    IS '앞 5자리(생성 컬럼). 실거래 조회 단위 LAWD_CD';
+
+COMMENT ON TABLE announcement IS '[핵심] 한 행 = 청약홈이 식별하는 APT 일반 공고 1건. 업무키 (source, 주택관리번호, 공고번호).';
+COMMENT ON COLUMN announcement.house_manage_no  IS '주택관리번호 [API: HOUSE_MANAGE_NO]. 계산 대상이 아니므로 문자열 보존';
+COMMENT ON COLUMN announcement.notice_no        IS '공고번호 [API: PBLANC_NO]';
+COMMENT ON COLUMN announcement.name             IS '주택명 [API: HOUSE_NM]';
+COMMENT ON COLUMN announcement.house_secd       IS '주택구분 [API: HOUSE_SECD]. 현재 범위는 01(APT)만 CHECK로 허용';
+COMMENT ON COLUMN announcement.supply_address   IS '공급위치 원문 [API: HSSPLY_ADRES]. 법정동 매칭의 입력';
+COMMENT ON COLUMN announcement.supply_zip       IS '우편번호 [API: HSSPLY_ZIP]. 구 6자리·신 5자리 혼재';
+COMMENT ON COLUMN announcement.subscription_area_code IS '청약홈 공급지역코드 [API: SUBSCRPT_AREA_CODE]. 법정동 코드가 아니므로 거래 연결에 쓰지 않음';
+COMMENT ON COLUMN announcement.total_households IS '단지 공급규모(세대) [API: TOT_SUPLY_HSHLDCO]. 본청약은 이번 모집 세대수와 다를 수 있음';
+COMMENT ON COLUMN announcement.notice_date      IS '모집공고일 [API: RCRIT_PBLANC_DE]. 시세 비교의 기준일';
+COMMENT ON COLUMN announcement.special_receipt_begin IS '특별공급 접수 시작 [API: SPSPLY_RCEPT_BGNDE]. [NULL] 미제공';
+COMMENT ON COLUMN announcement.receipt_begin    IS '일반공급 접수 시작 [API: RCEPT_BGNDE]';
+COMMENT ON COLUMN announcement.receipt_end      IS '일반공급 접수 종료 [API: RCEPT_ENDDE]';
+COMMENT ON COLUMN announcement.winner_date      IS '당첨자 발표일 [API: PRZWNER_PRESNATN_DE]';
+COMMENT ON COLUMN announcement.contract_begin   IS '계약 시작 [API: CNTRCT_CNCLS_BGNDE]';
+COMMENT ON COLUMN announcement.move_in_ym       IS '입주예정월 YYYYMM [API: MVN_PREARNGE_YM]';
+COMMENT ON COLUMN announcement.notice_url       IS '청약홈 공고 상세 URL [API: PBLANC_URL]';
+COMMENT ON COLUMN announcement.content_hash     IS '업무 필드의 해시. 재수집 시 변경 여부 판정(content_changed_at 갱신)';
+
+COMMENT ON TABLE unit_type IS '[핵심] 한 행 = 공고 안의 주택형(모델) 1개. 가격·면적 비교의 단위. 업무키 (announcement_id, model_no).';
+COMMENT ON COLUMN unit_type.model_no        IS '모델번호 [API: MODEL_NO]. 앞자리 0 보존(문자열)';
+COMMENT ON COLUMN unit_type.house_type      IS '주택형 원문 [API: HOUSE_TY]. 청약홈 표기상 주거전용면적(+타입)';
+COMMENT ON COLUMN unit_type.supply_area_m2  IS '주택공급면적 ㎡ [API: SUPLY_AR] [단위] numeric(9,4)';
+COMMENT ON COLUMN unit_type.exclusive_area_m2 IS '주거전용면적 ㎡ [단위] numeric(9,4). [NULL] 미확인 → 직접 비교하지 않음';
+COMMENT ON COLUMN unit_type.exclusive_area_status IS 'unverified / inferred(주택형 표기+면적비 규칙) / verified(청약홈 공고 대조)';
+COMMENT ON COLUMN unit_type.max_price_won   IS '분양최고금액(원) [API: LTTOT_TOP_AMOUNT ×10,000] [단위] bigint 원';
+COMMENT ON COLUMN unit_type.max_price_raw   IS '원천 금액 원문(만원, 쉼표 포함 가능)';
+COMMENT ON COLUMN unit_type.reported_general_households IS '일반공급 세대수 원문 [API: SUPLY_HSHLDCO]';
+COMMENT ON COLUMN unit_type.reported_special_households IS '특별공급 합계 원문 [API: SPSPLY_HSHLDCO]. 파생 합계이므로 집계에 쓰지 않고 검증(C1)에만 사용';
+
+COMMENT ON TABLE allocation IS '[핵심] 한 행 = 주택형의 말단 공급유형 1개(일반 또는 특별공급 세부유형). 합계 행은 저장하지 않는다.';
+COMMENT ON COLUMN allocation.supply_category IS 'general, special_multichild[MNYCH], special_newlywed[NWWDS], special_first_life[LFE_FRST], special_old_parent[OLD_PARNTS_SUPORT], special_institution[INSTT_RECOMEND], special_transfer[TRANSR_INSTT_ENFSN], special_youth[YGMN], special_newborn[NWBB], special_etc[ETC] (_HSHLDCO)';
+COMMENT ON COLUMN allocation.household_count IS '세대수. 0 = 0세대 공급. 원천 미제공이면 행 자체가 없음';
+
+COMMENT ON TABLE address_match IS '[핵심] 한 행 = 공고 주소의 법정동 매칭 시도 1회. 이력 보존, 공고당 현재 결과(is_current) 최대 1건.';
+COMMENT ON COLUMN address_match.method      IS 'region_name_rule(법정동 전체 명칭 접두 일치) / juso_api(도로명주소 검색 API admCd) / manual';
+COMMENT ON COLUMN address_match.status      IS 'matched / unmatched / ambiguous(같은 길이 후보 여러 개)';
+COMMENT ON COLUMN address_match.region_code IS '매칭된 읍면동 이하 법정동. [NULL] 매칭 실패·모호';
+COMMENT ON COLUMN address_match.evidence    IS '정규화한 주소, 후보 목록, API 응답 요약';
+
+COMMENT ON TABLE apartment_trade IS '[핵심] 한 행 = 국토교통부 실거래 1건(공고와 독립된 사실). 업무키 (거래지문, 순번).';
+COMMENT ON COLUMN apartment_trade.region_code       IS '법정동 [API: sggCd + umdCd]';
+COMMENT ON COLUMN apartment_trade.apt_seq           IS '단지 일련번호 [API: aptSeq]. 거래 ID가 아님';
+COMMENT ON COLUMN apartment_trade.apartment_name    IS '단지명 [API: aptNm]';
+COMMENT ON COLUMN apartment_trade.deal_date         IS '계약일 [API: dealYear·dealMonth·dealDay]';
+COMMENT ON COLUMN apartment_trade.price_won         IS '거래금액(원) [API: dealAmount ×10,000] [단위] bigint 원';
+COMMENT ON COLUMN apartment_trade.exclusive_area_m2 IS '전용면적 ㎡ [API: excluUseAr]';
+COMMENT ON COLUMN apartment_trade.build_year        IS '건축년도 [API: buildYear]. [NULL] 미제공';
+COMMENT ON COLUMN apartment_trade.cancellation_status IS 'reported_cancelled(해제 표시) / not_reported(필드는 있으나 해제 표시 없음) / unknown(필드 미제공) [API: cdealType]';
+COMMENT ON COLUMN apartment_trade.cancellation_date IS '해제사유 발생일 [API: cdealDay, YY.MM.DD]. [NULL] 해제 아님';
+COMMENT ON COLUMN apartment_trade.registration_date IS '등기일자 [API: rgstDate]. [NULL] 미등기 또는 미제공';
+COMMENT ON COLUMN apartment_trade.trade_fingerprint IS '변하지 않는 거래 속성(시군구·법정동·단지·동·지번·층·면적·계약일·금액)의 SHA-256. 해제·등기 필드는 제외';
+COMMENT ON COLUMN apartment_trade.occurrence_no     IS '한 번의 완전한 수집 안에서 같은 지문이 k번 나오면 1..k. 속성이 같은 별개 거래를 보존';
+COMMENT ON COLUMN apartment_trade.is_present_in_latest IS '해당 (시군구, 계약월)의 최신 성공 수집에 나타났는가. false = 정정 전 값 또는 원천 삭제 가능성(삭제하지 않음)';
+
+COMMENT ON TABLE app_user  IS '[경량] 한 행 = 회원 1명. 2차는 시드만, 인증·소유권 검사는 최종 단계.';
+COMMENT ON TABLE watchlist IS '[경량] 한 행 = 회원이 저장한 공고 1건(회원–공고 N:M 해소). UNIQUE(app_user_id, announcement_id).';
+COMMENT ON FUNCTION unit_comparison(date, numeric) IS '주택형별 비교 상태(not_comparable / not_collected / no_trades / comparable)와 참고 거래 건수·중앙값. p_as_of NULL이면 각 공고의 모집공고일 기준';
+
+-- 나머지 컬럼(식별자·추적·일정 보조)
+COMMENT ON COLUMN ingestion_run.id IS '대리키(실행 순서)';
+COMMENT ON COLUMN ingestion_run.service IS '수집 대상: applyhome_announcement / applyhome_unit_type / molit_trade / mois_region';
+COMMENT ON COLUMN ingestion_run.scope IS '요청 조건(jsonb, 인증키 제외)';
+COMMENT ON COLUMN ingestion_run.started_at IS '실행 시작 시각';
+COMMENT ON COLUMN ingestion_run.finished_at IS '종료 시각. [NULL] 실행 중(running)일 때만';
+COMMENT ON COLUMN ingestion_run.error_message IS '키를 제거한 오류 메시지(최대 500자)';
+COMMENT ON COLUMN source_record.id IS '대리키';
+COMMENT ON COLUMN source_record.ingestion_run_id IS '이 항목을 받은 수집 실행(RESTRICT)';
+COMMENT ON COLUMN source_record.endpoint IS '호출한 API 기능 URL';
+COMMENT ON COLUMN source_record.page_no IS '응답 페이지 번호';
+COMMENT ON COLUMN source_record.row_no IS '페이지 안의 순서(1부터)';
+COMMENT ON COLUMN source_record.observed_at IS '응답을 받은 시각(같은 페이지는 동일 → 최신 선택 시 id로 동률 해소)';
+COMMENT ON COLUMN region.name IS '최하위 명칭 [API: locallow_nm]';
+COMMENT ON COLUMN region.adopted_on IS '생성일 [API: adpt_de]. [NULL] 미제공';
+COMMENT ON COLUMN region.last_source_record_id IS '최신 원본 관측. [NULL] 수동 입력';
+COMMENT ON COLUMN announcement.id IS '대리키(관심 목록·주소 매칭이 참조)';
+COMMENT ON COLUMN announcement.source IS '원천 시스템. 현재 applyhome만 허용';
+COMMENT ON COLUMN announcement.house_dtl_secd IS '주택상세구분 [API: HOUSE_DTL_SECD] (민영/국민)';
+COMMENT ON COLUMN announcement.house_dtl_secd_name IS '주택상세구분명 [API: HOUSE_DTL_SECD_NM]';
+COMMENT ON COLUMN announcement.subscription_area_name IS '공급지역명 [API: SUBSCRPT_AREA_CODE_NM]';
+COMMENT ON COLUMN announcement.special_receipt_end IS '특별공급 접수 종료 [API: SPSPLY_RCEPT_ENDDE]';
+COMMENT ON COLUMN announcement.contract_end IS '계약 종료 [API: CNTRCT_CNCLS_ENDDE]';
+COMMENT ON COLUMN announcement.homepage_url IS '분양 홈페이지 [API: HMPG_ADRES]';
+COMMENT ON COLUMN announcement.first_seen_at IS '처음 적재된 시각';
+COMMENT ON COLUMN announcement.last_seen_at IS '가장 최근 수집에서 관측된 시각';
+COMMENT ON COLUMN announcement.content_changed_at IS '업무 필드가 마지막으로 바뀐 시각(해시 비교)';
+COMMENT ON COLUMN announcement.last_source_record_id IS '최신 원본 관측(출처 추적, RESTRICT)';
+COMMENT ON COLUMN unit_type.id IS '대리키(공급유형·비교 저장이 참조)';
+COMMENT ON COLUMN unit_type.announcement_id IS '소속 공고(RESTRICT: 이력이 참조하므로 공고 삭제 금지)';
+COMMENT ON COLUMN unit_type.exclusive_area_evidence IS '전용면적 근거(추정 규칙의 비율 또는 공고 대조 내용). unverified가 아니면 필수';
+COMMENT ON COLUMN unit_type.content_hash IS '주택형·공급유형 업무 필드의 해시';
+COMMENT ON COLUMN unit_type.last_seen_at IS '가장 최근 수집에서 관측된 시각';
+COMMENT ON COLUMN unit_type.last_source_record_id IS '최신 원본 관측';
+COMMENT ON COLUMN allocation.unit_type_id IS '소속 주택형(CASCADE: 주택형의 구성 요소)';
+COMMENT ON COLUMN allocation.last_source_record_id IS '최신 원본 관측';
+COMMENT ON COLUMN address_match.id IS '대리키(매칭 시도 순서)';
+COMMENT ON COLUMN address_match.announcement_id IS '대상 공고';
+COMMENT ON COLUMN address_match.raw_address IS '매칭에 쓴 공고 주소 원문';
+COMMENT ON COLUMN address_match.matched_at IS '시도 시각';
+COMMENT ON COLUMN address_match.is_current IS '현재 결과 여부. 새 시도 시 이전 행은 false로 보존';
+COMMENT ON COLUMN apartment_trade.id IS '대리키(비교 저장이 참조)';
+COMMENT ON COLUMN apartment_trade.sgg_code IS '수집 범위 시군구 LAWD_CD (region_code 앞 5자리와 같아야 함, CHECK)';
+COMMENT ON COLUMN apartment_trade.deal_ym IS '수집 범위 계약월 DEAL_YMD (계약일과 일치, CHECK)';
+COMMENT ON COLUMN apartment_trade.apt_dong IS '동 [API: aptDong]. [NULL] 미제공';
+COMMENT ON COLUMN apartment_trade.jibun IS '지번 [API: jibun]';
+COMMENT ON COLUMN apartment_trade.floor IS '층 [API: floor]. 지하는 음수';
+COMMENT ON COLUMN apartment_trade.dealing_type IS '거래유형 [API: dealingGbn] (중개/직거래)';
+COMMENT ON COLUMN apartment_trade.first_seen_run_id IS '처음 관측된 수집 실행';
+COMMENT ON COLUMN apartment_trade.last_seen_run_id IS '가장 최근 관측된 수집 실행';
+COMMENT ON COLUMN apartment_trade.last_source_record_id IS '최신 원본 관측';
+COMMENT ON COLUMN app_user.id IS '대리키';
+COMMENT ON COLUMN app_user.login_id IS '로그인 ID(소문자 정규화, UNIQUE)';
+COMMENT ON COLUMN app_user.password_hash IS '비밀번호 해시(평문 저장 금지). 2차 시드는 더미 값';
+COMMENT ON COLUMN app_user.created_at IS '가입 시각';
+COMMENT ON COLUMN watchlist.id IS '대리키(판단 노트가 참조 예정)';
+COMMENT ON COLUMN watchlist.app_user_id IS '소유 회원(CASCADE: 탈퇴 시 본인 목록만 삭제)';
+COMMENT ON COLUMN watchlist.announcement_id IS '저장한 공고(RESTRICT)';
+COMMENT ON COLUMN watchlist.status IS 'interested / reviewing / applied / dropped';
+COMMENT ON COLUMN watchlist.created_at IS '저장 시각';
+COMMENT ON COLUMN watchlist.updated_at IS '상태 변경 시각';
+</pre></section>
+<section id="E"><h2><span>E</span>주요 SQL과 검증 로그</h2><p><code>database/queries/core-queries.sql</code>을 psql로 실행한 기록이다. 실행한 SQL과 결과가 함께 남아 있고, 일부 질의는 LIMIT으로 출력 행 수를 줄였다.</p>
+    <h3>실행 로그</h3><pre class="code"># 실행 시각: 2026-11-23 16:26:40 KST / 기준일: 2026-11-23
+PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit
+Null display is "∅".
+== 0-1. 테이블별 행 수 ==
+SELECT 'region' AS tbl, count(*) FROM region UNION ALL
+SELECT 'announcement', count(*) FROM announcement UNION ALL
+SELECT 'unit_type', count(*) FROM unit_type UNION ALL
+SELECT 'allocation', count(*) FROM allocation UNION ALL
+SELECT 'address_match(current)', count(*) FROM address_match WHERE is_current UNION ALL
+SELECT 'apartment_trade', count(*) FROM apartment_trade UNION ALL
+SELECT 'ingestion_run', count(*) FROM ingestion_run UNION ALL
+SELECT 'source_record', count(*) FROM source_record;
+          tbl           | count 
+------------------------+-------
+ region                 |   493
+ ingestion_run          |  1050
+ address_match(current) |  2804
+ announcement           |  2804
+ unit_type              |  4299
+ allocation             | 42990
+ apartment_trade        | 38844
+ source_record          | 50406
+(8 rows)
+
+== 0-2. 수집 실행 결과(서비스·상태별) ==
+SELECT service, status, count(*) AS runs, sum(fetched_count) AS rows_fetched, sum(rejected_count) AS rows_rejected
+FROM ingestion_run GROUP BY service, status ORDER BY service, status;
+        service         |  status   | runs | rows_fetched | rows_rejected 
+------------------------+-----------+------+--------------+---------------
+ applyhome_announcement | succeeded |    2 |         5608 |             0
+ applyhome_unit_type    | succeeded |  762 |         4299 |             0
+ mois_region            | succeeded |    1 |          493 |             0
+ molit_trade            | succeeded |  285 |        40006 |             4
+(4 rows)
+
+== 0-3. 거래 수집 범위 요약(시군구별): 성공한 계약월 수·기간·실패 실행 ==
+WITH latest AS (
+  SELECT DISTINCT ON (scope_key) split_part(scope_key, ':', 2) AS sgg, split_part(scope_key, ':', 3) AS deal_ym, fetched_count
+  FROM ingestion_run WHERE service = 'molit_trade' AND status = 'succeeded'
+  ORDER BY scope_key, finished_at DESC, id DESC)
+SELECT l.sgg, count(*) AS months_ok, min(deal_ym) AS first_ym, max(deal_ym) AS last_ym,
+       sum(fetched_count) AS rows_in_latest, min(fetched_count) AS min_month, max(fetched_count) AS max_month,
+       (SELECT count(*) FROM ingestion_run r WHERE r.service = 'molit_trade' AND r.status = 'failed' AND split_part(r.scope_key, ':', 2) = l.sgg) AS failed_runs
+FROM latest l GROUP BY l.sgg ORDER BY l.sgg;
+  sgg  | months_ok | first_ym | last_ym | rows_in_latest | min_month | max_month | failed_runs 
+-------+-----------+----------+---------+----------------+-----------+-----------+-------------
+ 11545 |        91 | 201905   | 202611  |           7835 |        10 |       262 |           0
+ 11590 |        91 | 201905   | 202611  |          17375 |        14 |       663 |           0
+ 11620 |        91 | 201905   | 202611  |          13638 |        14 |       538 |           0
+(3 rows)
+
+== Q1-a. 비교 상태 분포 ==
+SELECT comparison_status, count(*) AS unit_types
+FROM unit_comparison() GROUP BY 1 ORDER BY 1;
+ comparison_status | unit_types 
+-------------------+------------
+ comparable        |        119
+ no_trades         |         13
+ not_collected     |       1094
+ not_comparable    |       3073
+(4 rows)
+
+== Q1-b. 비교가 확인된 주택형(지원 지역) ==
+SELECT c.as_of_date, a.name, u.house_type, r.name AS dong, c.area_basis, c.area_min_m2, c.area_max_m2,
+       c.comparison_status, c.trade_count,
+       round(c.median_price_won / 1e8, 2) AS median_eok, round(u.max_price_won / 1e8, 2) AS max_price_eok
+FROM unit_comparison() c
+JOIN unit_type u ON u.id = c.unit_type_id
+JOIN announcement a ON a.id = c.announcement_id
+LEFT JOIN region r ON r.region_code = c.region_code
+WHERE left(c.region_code, 5) IN (SELECT DISTINCT sgg_code FROM apartment_trade)   -- 거래를 수집한 비교 지원 지역
+ORDER BY c.as_of_date DESC, a.name, u.model_no;
+ as_of_date |               name                | house_type |   dong   | area_basis | area_min_m2 | area_max_m2 | comparison_status | trade_count | median_eok | max_price_eok 
+------------+-----------------------------------+------------+----------+------------+-------------+-------------+-------------------+-------------+------------+---------------
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 046.9245   | 상도동   | verified   |     44.5783 |     49.2707 | comparable        |           1 |       6.95 |         12.77
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 051.9425   | 상도동   | verified   |     49.3454 |     54.5396 | no_trades         |           0 |          ∅ |         13.82
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 053.9145   | 상도동   | verified   |     51.2188 |     56.6102 | comparable        |           1 |       5.70 |         14.88
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 056.2527A  | 상도동   | verified   |     53.4401 |     59.0653 | comparable        |          17 |       7.65 |         15.89
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 056.7074B  | 상도동   | verified   |     53.8720 |     59.5428 | comparable        |          17 |       7.65 |         15.65
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 058.6784A  | 상도동   | verified   |     55.7445 |     61.6123 | comparable        |         126 |      13.40 |         16.47
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 058.5476B  | 상도동   | verified   |     55.6202 |     61.4750 | comparable        |         123 |      13.55 |         16.42
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 058.8959C  | 상도동   | verified   |     55.9511 |     61.8407 | comparable        |         126 |      13.40 |         16.13
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 059.7098   | 상도동   | verified   |     56.7243 |     62.6953 | comparable        |         127 |      13.40 |         16.71
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 062.6550   | 상도동   | verified   |     59.5223 |     65.7878 | comparable        |         113 |      13.95 |         17.07
+ 2026-06-19 | 드파인 아르티아                   | 059.8902A  | 노량진동 | verified   |     56.8957 |     62.8847 | comparable        |          57 |      13.60 |         22.40
+ 2026-06-19 | 드파인 아르티아                   | 059.9055B  | 노량진동 | verified   |     56.9102 |     62.9008 | comparable        |          57 |      13.60 |         22.62
+ 2026-06-19 | 드파인 아르티아                   | 074.9117A  | 노량진동 | verified   |     71.1661 |     78.6573 | comparable        |           2 |       8.30 |         24.90
+ 2026-06-19 | 드파인 아르티아                   | 084.8554A  | 노량진동 | verified   |     80.6126 |     89.0982 | comparable        |          86 |      14.49 |         26.30
+ 2026-06-19 | 드파인 아르티아                   | 084.0000B  | 노량진동 | verified   |     79.8000 |     88.2000 | comparable        |          86 |      14.49 |         27.60
+ 2026-06-19 | 드파인 아르티아                   | 084.0000C  | 노량진동 | verified   |     79.8000 |     88.2000 | comparable        |          86 |      14.49 |         27.32
+ 2026-06-19 | 드파인 아르티아                   | 109.8652A  | 노량진동 | verified   |    104.3719 |    115.3585 | comparable        |          35 |      14.94 |         30.60
+ 2026-05-15 | 써밋 더힐                         | 039.3700A  | 흑석동   | verified   |     37.4015 |     41.3385 | no_trades         |           0 |          ∅ |         12.25
+ 2026-05-15 | 써밋 더힐                         | 039.9000C  | 흑석동   | verified   |     37.9050 |     41.8950 | no_trades         |           0 |          ∅ |         12.19
+ 2026-05-15 | 써밋 더힐                         | 049.8300A  | 흑석동   | verified   |     47.3385 |     52.3215 | no_trades         |           0 |          ∅ |         16.48
+ 2026-05-15 | 써밋 더힐                         | 049.7000B  | 흑석동   | verified   |     47.2150 |     52.1850 | no_trades         |           0 |          ∅ |         16.75
+ 2026-05-15 | 써밋 더힐                         | 059.8700A  | 흑석동   | verified   |     56.8765 |     62.8635 | comparable        |          67 |      16.95 |         22.22
+ 2026-05-15 | 써밋 더힐                         | 059.8800B  | 흑석동   | verified   |     56.8860 |     62.8740 | comparable        |          67 |      16.95 |         20.92
+ 2026-05-15 | 써밋 더힐                         | 059.9200C  | 흑석동   | verified   |     56.9240 |     62.9160 | comparable        |          67 |      16.95 |         22.29
+ 2026-05-15 | 써밋 더힐                         | 059.8800D  | 흑석동   | verified   |     56.8860 |     62.8740 | comparable        |          67 |      16.95 |         21.96
+ 2026-05-15 | 써밋 더힐                         | 059.9700E  | 흑석동   | verified   |     56.9715 |     62.9685 | comparable        |          67 |      16.95 |         22.47
+ 2026-05-15 | 써밋 더힐                         | 059.9700F  | 흑석동   | verified   |     56.9715 |     62.9685 | comparable        |          67 |      16.95 |         21.00
+ 2026-05-15 | 써밋 더힐                         | 084.9000A  | 흑석동   | verified   |     80.6550 |     89.1450 | comparable        |         149 |      20.80 |         29.59
+ 2026-05-15 | 써밋 더힐                         | 084.7800C  | 흑석동   | verified   |     80.5410 |     89.0190 | comparable        |         149 |      20.80 |         29.78
+ 2026-05-13 | 아크로 리버스카이                 | 036.9596   | 대방동   | verified   |     35.1116 |     38.8076 | no_trades         |           0 |          ∅ |         11.64
+ 2026-05-13 | 아크로 리버스카이                 | 044.7166   | 대방동   | verified   |     42.4808 |     46.9524 | no_trades         |           0 |          ∅ |         13.88
+ 2026-05-13 | 아크로 리버스카이                 | 051.8088A  | 대방동   | verified   |     49.2184 |     54.3992 | comparable        |          22 |       9.50 |         16.96
+ 2026-05-13 | 아크로 리버스카이                 | 051.7802B  | 대방동   | verified   |     49.1912 |     54.3692 | comparable        |          22 |       9.50 |         17.01
+ 2026-05-13 | 아크로 리버스카이                 | 051.7611C  | 대방동   | verified   |     49.1730 |     54.3492 | comparable        |          22 |       9.50 |         17.11
+ 2026-05-13 | 아크로 리버스카이                 | 059.9912A  | 대방동   | verified   |     56.9916 |     62.9908 | comparable        |         101 |      11.00 |         21.79
+ 2026-05-13 | 아크로 리버스카이                 | 059.9866B  | 대방동   | verified   |     56.9873 |     62.9859 | comparable        |         101 |      11.00 |         21.53
+ 2026-05-13 | 아크로 리버스카이                 | 084.9549A  | 대방동   | verified   |     80.7072 |     89.2026 | comparable        |         148 |      13.98 |         27.46
+ 2026-05-13 | 아크로 리버스카이                 | 084.9645B  | 대방동   | verified   |     80.7163 |     89.2127 | comparable        |         148 |      13.98 |         27.65
+ 2026-05-13 | 아크로 리버스카이                 | 084.9145C  | 대방동   | verified   |     80.6688 |     89.1602 | comparable        |         148 |      13.98 |         27.12
+ 2026-05-13 | 아크로 리버스카이                 | 084.9898T  | 대방동   | verified   |     80.7403 |     89.2393 | comparable        |         148 |      13.98 |         27.96
+ 2026-05-13 | 아크로 리버스카이                 | 140.8560P  | 대방동   | verified   |    133.8132 |    147.8988 | comparable        |          12 |      17.88 |         49.28
+ 2026-04-03 | 라클라체자이드파인                | 059.9116A  | 노량진동 | verified   |     56.9160 |     62.9072 | comparable        |          54 |      11.73 |         21.50
+ 2026-04-03 | 라클라체자이드파인                | 059.8054B  | 노량진동 | verified   |     56.8151 |     62.7957 | comparable        |          54 |      11.73 |         21.90
+ 2026-04-03 | 라클라체자이드파인                | 059.9537C  | 노량진동 | verified   |     56.9560 |     62.9514 | comparable        |          54 |      11.73 |         22.09
+ 2026-04-03 | 라클라체자이드파인                | 084.9634A  | 노량진동 | verified   |     80.7152 |     89.2116 | comparable        |          91 |      12.50 |         25.85
+ 2026-04-03 | 라클라체자이드파인                | 084.9995B  | 노량진동 | verified   |     80.7495 |     89.2495 | comparable        |          91 |      12.50 |         25.14
+ 2026-04-03 | 라클라체자이드파인                | 084.9712C  | 노량진동 | verified   |     80.7226 |     89.2198 | comparable        |          91 |      12.50 |         25.83
+ 2026-04-03 | 라클라체자이드파인                | 106.9502A  | 노량진동 | verified   |    101.6027 |    112.2977 | no_trades         |           0 |          ∅ |         30.13
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 044.7578A  | 사당동   | verified   |     42.5199 |     46.9957 | comparable        |          57 |       8.40 |         10.69
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 044.7578B  | 사당동   | verified   |     42.5199 |     46.9957 | comparable        |          57 |       8.40 |         11.28
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 049.5998A  | 사당동   | verified   |     47.1198 |     52.0798 | comparable        |          26 |       9.70 |         12.15
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 049.5998B  | 사당동   | verified   |     47.1198 |     52.0798 | comparable        |          26 |       9.70 |         13.01
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 049.0506C  | 사당동   | verified   |     46.5981 |     51.5031 | comparable        |          58 |       8.80 |         13.56
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 059.8988A  | 사당동   | verified   |     56.9039 |     62.8937 | comparable        |         273 |      10.15 |         17.43
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 059.4198B  | 사당동   | verified   |     56.4488 |     62.3908 | comparable        |         273 |      10.15 |         17.24
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 074.8268   | 사당동   | verified   |     71.0855 |     78.5681 | comparable        |           5 |       5.90 |         19.42
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.8178A  | 사당동   | verified   |     80.5769 |     89.0587 | comparable        |         417 |      12.90 |         22.45
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.8280B  | 사당동   | verified   |     80.5866 |     89.0694 | comparable        |         417 |      12.90 |         21.57
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.3466C  | 사당동   | verified   |     80.1293 |     88.5639 | comparable        |         417 |      12.90 |         21.33
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.8937D  | 사당동   | verified   |     80.6490 |     89.1384 | comparable        |         417 |      12.90 |         22.79
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 045.9900   | 시흥동   | verified   |     43.6905 |     48.2895 | comparable        |           2 |       2.69 |          5.42
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 059.9600A  | 시흥동   | verified   |     56.9620 |     62.9580 | comparable        |         101 |       4.44 |          6.90
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 059.9600B  | 시흥동   | verified   |     56.9620 |     62.9580 | comparable        |         101 |       4.44 |          6.74
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 059.9000C  | 시흥동   | verified   |     56.9050 |     62.8950 | comparable        |         101 |       4.44 |          6.76
+ 2024-09-30 | 동작구수방사 공공분양주택(본청약) | 059.0000O  | 노량진동 | inferred   |     56.0500 |     61.9500 | comparable        |          47 |       8.45 |          9.53
+ 2024-06-14 | 동작 보라매역 프리센트            | 042.7600C  | 신대방동 | verified   |     40.6220 |     44.8980 | no_trades         |           0 |          ∅ |          6.74
+ 2024-06-14 | 동작 보라매역 프리센트            | 043.2117A  | 신대방동 | verified   |     41.0511 |     45.3723 | no_trades         |           0 |          ∅ |          6.85
+ 2024-06-14 | 동작 보라매역 프리센트            | 043.2117B  | 신대방동 | verified   |     41.0511 |     45.3723 | no_trades         |           0 |          ∅ |          6.89
+ 2024-06-14 | 동작 보라매역 프리센트            | 043.2117D  | 신대방동 | verified   |     41.0511 |     45.3723 | no_trades         |           0 |          ∅ |          6.87
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 058.9200A  | 봉천동   | verified   |     55.9740 |     61.8660 | comparable        |         216 |       7.00 |          8.79
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 058.9000B  | 봉천동   | verified   |     55.9550 |     61.8450 | comparable        |         216 |       7.00 |          9.01
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 059.9600A  | 봉천동   | verified   |     56.9620 |     62.9580 | comparable        |         218 |       7.00 |          8.86
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 059.9800B  | 봉천동   | verified   |     56.9810 |     62.9790 | comparable        |         218 |       7.00 |          9.06
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 059.9700C  | 봉천동   | verified   |     56.9715 |     62.9685 | comparable        |         218 |       7.00 |          9.01
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 059.8166A  | 상도동   | verified   |     56.8258 |     62.8074 | comparable        |          67 |       9.85 |         10.31
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 059.9425B  | 상도동   | verified   |     56.9454 |     62.9396 | comparable        |          67 |       9.85 |         10.25
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 074.9953A  | 상도동   | verified   |     71.2455 |     78.7451 | comparable        |           4 |      12.39 |         12.65
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 084.9198A  | 상도동   | verified   |     80.6738 |     89.1658 | comparable        |         122 |      11.77 |         13.94
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 084.6246B  | 상도동   | verified   |     80.3934 |     88.8558 | comparable        |         122 |      11.77 |         13.58
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 084.4744C  | 상도동   | verified   |     80.2507 |     88.6981 | comparable        |         122 |      11.77 |         13.60
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 051.9836   | 신림동   | verified   |     49.3844 |     54.5828 | comparable        |           3 |       5.50 |          6.59
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 059.9854   | 신림동   | verified   |     56.9861 |     62.9847 | comparable        |          24 |       5.40 |          7.52
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 074.9266B  | 신림동   | verified   |     71.1803 |     78.6729 | comparable        |           4 |       4.58 |          8.54
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 084.9843A  | 신림동   | verified   |     80.7351 |     89.2335 | comparable        |          36 |       6.65 |         10.30
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 084.9828B  | 신림동   | verified   |     80.7337 |     89.2319 | comparable        |          36 |       6.65 |         10.12
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.1669A  | 독산동   | verified   |     56.2086 |     62.1252 | comparable        |          71 |       6.69 |          8.76
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.1638B  | 독산동   | verified   |     56.2056 |     62.1220 | comparable        |          71 |       6.69 |          8.78
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.5063C  | 독산동   | verified   |     56.5310 |     62.4816 | comparable        |          71 |       6.69 |          8.80
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.8811D  | 독산동   | verified   |     56.8870 |     62.8752 | comparable        |          71 |       6.69 |          8.85
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 060.5723E  | 독산동   | verified   |     57.5437 |     63.6009 | comparable        |          71 |       6.69 |          8.84
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 061.7919F  | 독산동   | verified   |     58.7023 |     64.8815 | comparable        |          72 |       6.65 |          8.78
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.5534A  | 독산동   | verified   |     65.1257 |     71.9811 | comparable        |          11 |       5.25 |          7.47
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.5501B  | 독산동   | verified   |     65.1226 |     71.9776 | comparable        |          11 |       5.25 |          7.97
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.7601C  | 독산동   | verified   |     65.3221 |     72.1981 | comparable        |          11 |       5.25 |          7.88
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.7509D  | 독산동   | verified   |     65.3134 |     72.1884 | comparable        |          11 |       5.25 |          7.90
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.6006E  | 독산동   | verified   |     65.1706 |     72.0306 | comparable        |          11 |       5.25 |          7.74
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.7390F  | 독산동   | verified   |     65.3021 |     72.1760 | comparable        |          11 |       5.25 |          7.88
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 054.9200   | 봉천동   | verified   |     52.1740 |     57.6660 | comparable        |           5 |       6.40 |          6.36
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 059.7400A  | 봉천동   | verified   |     56.7530 |     62.7270 | comparable        |         221 |       8.47 |          7.40
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 059.7400B  | 봉천동   | verified   |     56.7530 |     62.7270 | comparable        |         221 |       8.47 |          7.29
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 059.7400C  | 봉천동   | verified   |     56.7530 |     62.7270 | comparable        |         221 |       8.47 |          7.29
+ 2021-07-22 | 신림스카이아파트                  | 035.7100   | 신림동   | verified   |     33.9245 |     37.4955 | comparable        |          31 |       4.90 |          4.50
+ 2021-07-22 | 신림스카이아파트                  | 038.3400   | 신림동   | verified   |     36.4230 |     40.2570 | no_trades         |           0 |          ∅ |          4.50
+ 2021-07-22 | 신림스카이아파트                  | 045.8500   | 신림동   | verified   |     43.5575 |     48.1425 | comparable        |           8 |       3.53 |          5.30
+ 2021-07-22 | 신림스카이아파트                  | 049.5700   | 신림동   | verified   |     47.0915 |     52.0485 | comparable        |          14 |       5.93 |          4.80
+ 2021-07-22 | 신림스카이아파트                  | 050.4600   | 신림동   | verified   |     47.9370 |     52.9830 | comparable        |          13 |       5.95 |          5.70
+ 2021-07-22 | 신림스카이아파트                  | 053.5100   | 신림동   | verified   |     50.8345 |     56.1855 | comparable        |           6 |       4.73 |          5.60
+ 2021-07-22 | 신림스카이아파트                  | 055.3400   | 신림동   | verified   |     52.5730 |     58.1070 | comparable        |           8 |       4.45 |          5.99
+ 2021-07-22 | 신림스카이아파트                  | 056.4500   | 신림동   | verified   |     53.6275 |     59.2725 | comparable        |          56 |       5.70 |          5.99
+ 2021-07-22 | 신림스카이아파트                  | 056.4600   | 신림동   | verified   |     53.6370 |     59.2830 | comparable        |          56 |       5.70 |          5.99
+ 2021-07-22 | 신림스카이아파트                  | 056.5600   | 신림동   | verified   |     53.7320 |     59.3880 | comparable        |          56 |       5.70 |          5.99
+ 2021-03-30 | 관악 중앙하이츠 포레              | 046.6783   | 봉천동   | verified   |     44.3444 |     49.0122 | comparable        |          14 |       2.86 |          5.36
+ 2021-03-30 | 관악 중앙하이츠 포레              | 063.3633   | 봉천동   | verified   |     60.1951 |     66.5315 | comparable        |          10 |       5.78 |          6.77
+ 2020-05-22 | 상도역 롯데캐슬                   | 059.9818A  | 상도동   | verified   |     56.9827 |     62.9809 | comparable        |         157 |       8.28 |          9.74
+ 2020-05-22 | 상도역 롯데캐슬                   | 059.9851B  | 상도동   | verified   |     56.9858 |     62.9844 | comparable        |         157 |       8.28 |          9.87
+ 2020-05-22 | 상도역 롯데캐슬                   | 059.6984C  | 상도동   | verified   |     56.7135 |     62.6833 | comparable        |         157 |       8.28 |          9.98
+ 2020-05-22 | 상도역 롯데캐슬                   | 074.9587A  | 상도동   | verified   |     71.2108 |     78.7066 | comparable        |          18 |      10.75 |         11.58
+ 2020-05-22 | 상도역 롯데캐슬                   | 074.9853B  | 상도동   | verified   |     71.2360 |     78.7346 | comparable        |          18 |      10.75 |         11.72
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9952A  | 상도동   | verified   |     80.7454 |     89.2450 | comparable        |         472 |       9.20 |         12.73
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9833B  | 상도동   | verified   |     80.7341 |     89.2325 | comparable        |         472 |       9.20 |         12.89
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9807C  | 상도동   | verified   |     80.7317 |     89.2297 | comparable        |         472 |       9.20 |         12.96
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9650D  | 상도동   | verified   |     80.7168 |     89.2133 | comparable        |         472 |       9.20 |         12.74
+ 2020-05-22 | 상도역 롯데캐슬                   | 110.9878A  | 상도동   | verified   |    105.4384 |    116.5372 | comparable        |          56 |       8.90 |         15.96
+ 2020-05-22 | 상도역 롯데캐슬                   | 110.9996B  | 상도동   | verified   |    105.4496 |    116.5496 | comparable        |          56 |       8.90 |         16.13
+ 2020-05-08 | 흑석리버파크자이                  | 059.9800   | 흑석동   | verified   |     56.9810 |     62.9790 | comparable        |          56 |       6.83 |          7.02
+ 2020-05-08 | 흑석리버파크자이                  | 059.7600   | 흑석동   | verified   |     56.7720 |     62.7480 | comparable        |          55 |       6.70 |          6.99
+ 2020-05-08 | 흑석리버파크자이                  | 059.9300   | 흑석동   | verified   |     56.9335 |     62.9265 | comparable        |          55 |       6.70 |          6.84
+ 2020-05-08 | 흑석리버파크자이                  | 059.6400   | 흑석동   | verified   |     56.6580 |     62.6220 | comparable        |          55 |       6.70 |          6.69
+ 2020-05-08 | 흑석리버파크자이                  | 084.9400   | 흑석동   | verified   |     80.6930 |     89.1870 | comparable        |         192 |      11.98 |         10.05
+ 2020-05-08 | 흑석리버파크자이                  | 084.9900   | 흑석동   | verified   |     80.7405 |     89.2395 | comparable        |         192 |      11.98 |         10.06
+ 2020-05-08 | 흑석리버파크자이                  | 084.9600   | 흑석동   | verified   |     80.7120 |     89.2080 | comparable        |         192 |      11.98 |          9.93
+ 2020-05-08 | 흑석리버파크자이                  | 120.4300   | 흑석동   | verified   |    114.4085 |    126.4515 | comparable        |          40 |      14.35 |         12.28
+(132 rows)
+
+== Q1-c. 비교 불가·미수집 사유 ==
+SELECT status_reason, count(*) FROM unit_comparison()
+WHERE comparison_status IN ('not_comparable', 'not_collected') GROUP BY 1 ORDER BY 2 DESC;
+    status_reason     | count 
+----------------------+-------
+ 주소 매칭 unmatched  |  3020
+ 거래 미수집 13개월   |  1084
+ 전용면적 미확인      |    47
+ 거래 미수집 12개월   |    10
+ 전용면적·주소 미확인 |     4
+ 주소 매칭 ambiguous  |     2
+(6 rows)
+
+== Q2. 공고별 공급유형 집계(상위 5개 공고) ==
+WITH top AS (SELECT id FROM announcement ORDER BY total_households DESC NULLS LAST, id LIMIT 5)
+SELECT a.name,
+       CASE WHEN al.supply_category = 'general' THEN '일반' ELSE '특별' END AS supply_group,
+       al.supply_category, sum(al.household_count) AS households
+FROM top JOIN announcement a ON a.id = top.id
+JOIN unit_type u ON u.announcement_id = a.id
+JOIN allocation al ON al.unit_type_id = u.id
+GROUP BY ROLLUP (a.name, 2, al.supply_category)
+HAVING a.name IS NOT NULL
+ORDER BY a.name, supply_group NULLS LAST, al.supply_category NULLS LAST;
+          name          | supply_group |   supply_category   | households 
+------------------------+--------------+---------------------+------------
+ 올림픽파크 포레온      | 일반         | general             |       3695
+ 올림픽파크 포레온      | 일반         | ∅                   |       3695
+ 올림픽파크 포레온      | 특별         | special_etc         |          0
+ 올림픽파크 포레온      | 특별         | special_first_life  |        254
+ 올림픽파크 포레온      | 특별         | special_institution |        206
+ 올림픽파크 포레온      | 특별         | special_multichild  |         62
+ 올림픽파크 포레온      | 특별         | special_newborn     |          0
+ 올림픽파크 포레온      | 특별         | special_newlywed    |        507
+ 올림픽파크 포레온      | 특별         | special_old_parent  |         62
+ 올림픽파크 포레온      | 특별         | special_transfer    |          0
+ 올림픽파크 포레온      | 특별         | special_youth       |          0
+ 올림픽파크 포레온      | 특별         | ∅                   |       1091
+ 올림픽파크 포레온      | ∅            | ∅                   |       4786
+ 운정 아이파크 시티     | 일반         | general             |       1806
+ 운정 아이파크 시티     | 일반         | ∅                   |       1806
+ 운정 아이파크 시티     | 특별         | special_etc         |          3
+ 운정 아이파크 시티     | 특별         | special_first_life  |        218
+ 운정 아이파크 시티     | 특별         | special_institution |        243
+ 운정 아이파크 시티     | 특별         | special_multichild  |        324
+ 운정 아이파크 시티     | 특별         | special_newborn     |          0
+ 운정 아이파크 시티     | 특별         | special_newlywed    |        560
+ 운정 아이파크 시티     | 특별         | special_old_parent  |         96
+ 운정 아이파크 시티     | 특별         | special_transfer    |          0
+ 운정 아이파크 시티     | 특별         | special_youth       |          0
+ 운정 아이파크 시티     | 특별         | ∅                   |       1444
+ 운정 아이파크 시티     | ∅            | ∅                   |       3250
+ 올 뉴 챔피언스시티 1차 | 일반         | general             |       1736
+ 올 뉴 챔피언스시티 1차 | 일반         | ∅                   |       1736
+ 올 뉴 챔피언스시티 1차 | 특별         | special_etc         |          0
+ 올 뉴 챔피언스시티 1차 | 특별         | special_first_life  |        177
+ 올 뉴 챔피언스시티 1차 | 특별         | special_institution |        253
+ 올 뉴 챔피언스시티 1차 | 특별         | special_multichild  |        321
+ 올 뉴 챔피언스시티 1차 | 특별         | special_newborn     |        253
+ 올 뉴 챔피언스시티 1차 | 특별         | special_newlywed    |        380
+ 올 뉴 챔피언스시티 1차 | 특별         | special_old_parent  |         96
+ 올 뉴 챔피언스시티 1차 | 특별         | special_transfer    |          0
+ 올 뉴 챔피언스시티 1차 | 특별         | special_youth       |          0
+ 올 뉴 챔피언스시티 1차 | 특별         | ∅                   |       1480
+ 올 뉴 챔피언스시티 1차 | ∅            | ∅                   |       3216
+(39 rows)
+
+== Q3. 회원 demo_a가 관심 목록에 넣지 않은 공고(접수 종료일 :as_of 이후) ==
+SELECT a.id, a.name, a.receipt_begin, a.receipt_end
+FROM announcement a
+WHERE a.receipt_end &gt;= '2026-11-23'::date
+  AND NOT EXISTS (SELECT 1 FROM watchlist w JOIN app_user m ON m.id = w.app_user_id
+                  WHERE m.login_id = 'demo_a' AND w.announcement_id = a.id)
+ORDER BY a.receipt_begin, a.id
+LIMIT 10;
+ id |                            name                            | receipt_begin | receipt_end 
+----+------------------------------------------------------------+---------------+-------------
+ 10 | 두산위브 트레지움 익산                                     | 2026-11-23    | 2026-11-25
+ 11 | 구미 파크원 데시앙                                         | 2026-11-23    | 2026-11-25
+ 12 | 호반써밋 초량                                              | 2026-11-23    | 2026-11-25
+ 13 | 더샵 트리센트(조합원 자격상실 세대분)                      | 2026-11-23    | 2026-11-25
+ 14 | 해링턴 플레이스 문래                                       | 2026-11-23    | 2026-11-26
+ 15 | 화정1지구 아르엘                                           | 2026-11-23    | 2026-11-25
+ 16 | 엘리프 논산 디에디션                                       | 2026-11-23    | 2026-11-25
+ 18 | 아르뮤제자이                                               | 2026-11-23    | 2026-11-25
+ 19 | 부천대장 하우스토리 디센트(부천대장지구 A2BL) 공공분양주택 | 2026-11-23    | 2026-11-25
+ 17 | 경희궁 에피트                                              | 2026-11-25    | 2026-11-30
+(10 rows)
+
+== Q4. 공고별 최신 원본 관측과 관측 횟수 ==
+SELECT DISTINCT ON (s.external_key)
+       s.external_key, s.observed_at, s.id AS latest_source_record_id,
+       count(*) OVER (PARTITION BY s.external_key) AS observations,
+       s.content_hash &lt;&gt; lag(s.content_hash) OVER (PARTITION BY s.external_key ORDER BY s.observed_at, s.id) AS changed_from_previous
+FROM source_record s
+WHERE s.external_key LIKE 'applyhome:%' AND s.external_key NOT LIKE 'applyhome:%:%:%'
+ORDER BY s.external_key, s.observed_at DESC, s.id DESC
+LIMIT 10;
+          external_key           |        observed_at         | latest_source_record_id | observations | changed_from_previous 
+---------------------------------+----------------------------+-------------------------+--------------+-----------------------
+ applyhome:2020000001:2020000001 | 2026-11-23 15:41:24.525+09 |                   49206 |            2 | f
+ applyhome:2020000004:2020000004 | 2026-11-23 15:41:24.581+09 |                   49248 |            2 | f
+ applyhome:2020000005:2020000005 | 2026-11-23 15:41:24.581+09 |                   49247 |            2 | f
+ applyhome:2020000007:2020000007 | 2026-11-23 15:41:24.581+09 |                   49246 |            2 | f
+ applyhome:2020000008:2020000008 | 2026-11-23 15:41:24.581+09 |                   49245 |            2 | f
+ applyhome:2020000009:2020000009 | 2026-11-23 15:41:24.525+09 |                   49244 |            2 | f
+ applyhome:2020000010:2020000010 | 2026-11-23 15:41:24.525+09 |                   49242 |            2 | f
+ applyhome:2020000014:2020000014 | 2026-11-23 15:41:24.525+09 |                   49243 |            2 | f
+ applyhome:2020000015:2020000015 | 2026-11-23 15:41:24.525+09 |                   49238 |            2 | f
+ applyhome:2020000028:2020000028 | 2026-11-23 15:41:24.525+09 |                   49232 |            2 | f
+(10 rows)
+
+== C1. 특별공급 세부유형 합 = 원천의 특별공급 합계? (special_etc 포함/제외 비교) ==
+SELECT count(*) AS unit_types_checked,
+       count(*) FILTER (WHERE leaf_sum &lt;&gt; u.reported_special_households) AS mismatched,
+       count(*) FILTER (WHERE leaf_sum - etc_sum &lt;&gt; u.reported_special_households) AS mismatched_if_etc_excluded
+FROM unit_type u
+CROSS JOIN LATERAL (SELECT coalesce(sum(household_count), 0) AS leaf_sum,
+                           coalesce(sum(household_count) FILTER (WHERE supply_category = 'special_etc'), 0) AS etc_sum
+                    FROM allocation WHERE unit_type_id = u.id AND supply_category &lt;&gt; 'general') s
+WHERE u.reported_special_households IS NOT NULL;
+ unit_types_checked | mismatched | mismatched_if_etc_excluded 
+--------------------+------------+----------------------------
+               4299 |          2 |                        156
+(1 row)
+
+== C1-b. 불일치 주택형 상세 ==
+SELECT a.name, u.house_type, u.reported_special_households,
+       (SELECT coalesce(sum(household_count), 0) FROM allocation WHERE unit_type_id = u.id AND supply_category &lt;&gt; 'general') AS leaf_sum
+FROM unit_type u JOIN announcement a ON a.id = u.announcement_id
+WHERE u.reported_special_households &lt;&gt; (SELECT coalesce(sum(household_count), 0) FROM allocation WHERE unit_type_id = u.id AND supply_category &lt;&gt; 'general');
+          name          | house_type | reported_special_households | leaf_sum 
+------------------------+------------+-----------------------------+----------
+ 서울양원 S1BL 행복주택 | 026.7500A  |                           1 |        0
+ 서울양원 S1BL 행복주택 | 044.5500A  |                           4 |        0
+(2 rows)
+
+== C2. 주택형 (일반 + 특별) 합 = 공고 총 공급세대수? ==
+SELECT count(*) AS announcements_checked,
+       count(*) FILTER (WHERE units_total = a.total_households) AS equal,
+       count(*) FILTER (WHERE units_total &lt;&gt; a.total_households) AS different
+FROM announcement a
+JOIN LATERAL (SELECT sum(coalesce(reported_general_households, 0) + coalesce(reported_special_households, 0)) AS units_total
+              FROM unit_type WHERE announcement_id = a.id) t ON t.units_total IS NOT NULL;
+ announcements_checked | equal | different 
+-----------------------+-------+-----------
+                   762 |   729 |        33
+(1 row)
+
+== C2-b. 차이가 큰 공고(상위 5) ==
+SELECT a.name, a.total_households, sum(coalesce(u.reported_general_households, 0) + coalesce(u.reported_special_households, 0)) AS units_total
+FROM announcement a JOIN unit_type u ON u.announcement_id = a.id
+GROUP BY a.id
+HAVING sum(coalesce(u.reported_general_households, 0) + coalesce(u.reported_special_households, 0)) &lt;&gt; a.total_households
+ORDER BY a.total_households - sum(coalesce(u.reported_general_households, 0) + coalesce(u.reported_special_households, 0)) DESC
+LIMIT 5;
+                          name                           | total_households | units_total 
+---------------------------------------------------------+------------------+-------------
+ 고양창릉지구 S-3블록 이익공유형 분양주택(본청약)        |             1282 |         402
+ 교산 푸르지오 더 퍼스트(본청약)                         |             1115 |         249
+ 고양창릉 S-4블록 공공분양주택(본청약)                   |             1024 |         245
+ 고양장항지구 S-1블록 공공분양주택 (본청약)              |              869 |         161
+ 남양주진접2지구 A-1블록 공공분양주택 입주자모집(본청약) |              920 |         263
+(5 rows)
+
+== C3. 전용면적 확인 상태 ==
+SELECT exclusive_area_status, count(*) FROM unit_type GROUP BY 1 ORDER BY 1;
+ exclusive_area_status | count 
+-----------------------+-------
+ inferred              |  4117
+ unverified            |    51
+ verified              |   131
+(3 rows)
+
+== C4. 공고 주소 매칭 결과(현재) ==
+SELECT method, status, count(*) FROM address_match WHERE is_current GROUP BY 1, 2 ORDER BY 1, 2;
+      method      |  status   | count 
+------------------+-----------+-------
+ juso_api         | ambiguous |     1
+ juso_api         | matched   |    21
+ juso_api         | unmatched |    20
+ region_name_rule | matched   |   148
+ region_name_rule | unmatched |  2614
+(5 rows)
+
+== C5. 거래 식별: 동일 속성 복수 거래·해제·최신 수집에서 사라진 거래 ==
+SELECT count(*) AS trades,
+       count(*) FILTER (WHERE occurrence_no &gt; 1) AS same_attribute_extra_trades,
+       count(*) FILTER (WHERE cancellation_status = 'reported_cancelled') AS reported_cancelled,
+       count(*) FILTER (WHERE cancellation_status = 'unknown') AS cancellation_unknown,
+       count(*) FILTER (WHERE NOT is_present_in_latest) AS missing_from_latest
+FROM apartment_trade;
+ trades | same_attribute_extra_trades | reported_cancelled | cancellation_unknown | missing_from_latest 
+--------+-----------------------------+--------------------+----------------------+---------------------
+  38844 |                         876 |               1430 |                    0 |                   0
+(1 row)
+
+== C6. 고아 행 점검(FK가 있으면 항상 0이어야 함) ==
+SELECT (SELECT count(*) FROM unit_type u WHERE NOT EXISTS (SELECT 1 FROM announcement a WHERE a.id = u.announcement_id)) AS orphan_unit_types,
+       (SELECT count(*) FROM apartment_trade t WHERE NOT EXISTS (SELECT 1 FROM region r WHERE r.region_code = t.region_code)) AS orphan_trades;
+ orphan_unit_types | orphan_trades 
+-------------------+---------------
+                 0 |             0
+(1 row)
+
+</pre></section>
+<section id="F"><h2><span>F</span>적재와 재수집 기록</h2><p>수집 대상별 실행 횟수와, 같은 범위를 두 번 이상 수집한 실행의 목록이다. 다시 수집한 실행에서는 새로 추가되거나 바뀐 행이 없었다.</p>
+    <table class="small"><thead><tr><th>service</th><th>status</th><th>runs</th><th>expected</th><th>fetched</th><th>rejected</th><th>first</th><th>last</th></tr></thead><tbody><tr><td>applyhome_announcement</td><td>succeeded</td><td>2</td><td>5608</td><td>5608</td><td>0</td><td>2026-11-23T06:39:23.000Z</td><td>2026-11-23T06:41:26.000Z</td></tr><tr><td>applyhome_unit_type</td><td>succeeded</td><td>762</td><td>4299</td><td>4299</td><td>0</td><td>2026-11-23T06:39:39.000Z</td><td>2026-11-23T06:41:08.000Z</td></tr><tr><td>mois_region</td><td>succeeded</td><td>1</td><td>493</td><td>493</td><td>0</td><td>2026-11-23T06:39:22.000Z</td><td>2026-11-23T06:39:23.000Z</td></tr><tr><td>molit_trade</td><td>succeeded</td><td>285</td><td>40006</td><td>40006</td><td>4</td><td>2026-11-23T06:39:39.000Z</td><td>2026-11-23T06:41:28.000Z</td></tr></tbody></table>
+    <h3>같은 범위의 반복 수집</h3>
+    <table class="small"><thead><tr><th>id</th><th>scope_key</th><th>status</th><th>expected_count</th><th>fetched_count</th><th>rejected_count</th><th>observations</th></tr></thead><tbody><tr><td class="mono">2</td><td class="mono">applyhome_announcement:*:*:*</td><td class="mono">succeeded</td><td class="mono">2804</td><td class="mono">2804</td><td class="mono">0</td><td class="mono">2804</td></tr><tr><td class="mono">1038</td><td class="mono">applyhome_announcement:*:*:*</td><td class="mono">succeeded</td><td class="mono">2804</td><td class="mono">2804</td><td class="mono">0</td><td class="mono">2804</td></tr><tr><td class="mono">637</td><td class="mono">molit_trade:11545:202608</td><td class="mono">succeeded</td><td class="mono">109</td><td class="mono">109</td><td class="mono">0</td><td class="mono">109</td></tr><tr><td class="mono">1047</td><td class="mono">molit_trade:11545:202608</td><td class="mono">succeeded</td><td class="mono">109</td><td class="mono">109</td><td class="mono">0</td><td class="mono">109</td></tr><tr><td class="mono">640</td><td class="mono">molit_trade:11545:202609</td><td class="mono">succeeded</td><td class="mono">87</td><td class="mono">87</td><td class="mono">0</td><td class="mono">87</td></tr><tr><td class="mono">1048</td><td class="mono">molit_trade:11545:202609</td><td class="mono">succeeded</td><td class="mono">87</td><td class="mono">87</td><td class="mono">0</td><td class="mono">87</td></tr><tr><td class="mono">641</td><td class="mono">molit_trade:11545:202610</td><td class="mono">succeeded</td><td class="mono">111</td><td class="mono">111</td><td class="mono">0</td><td class="mono">111</td></tr><tr><td class="mono">1049</td><td class="mono">molit_trade:11545:202610</td><td class="mono">succeeded</td><td class="mono">111</td><td class="mono">111</td><td class="mono">0</td><td class="mono">111</td></tr><tr><td class="mono">642</td><td class="mono">molit_trade:11545:202611</td><td class="mono">succeeded</td><td class="mono">33</td><td class="mono">33</td><td class="mono">0</td><td class="mono">33</td></tr><tr><td class="mono">1050</td><td class="mono">molit_trade:11545:202611</td><td class="mono">succeeded</td><td class="mono">33</td><td class="mono">33</td><td class="mono">0</td><td class="mono">33</td></tr><tr><td class="mono">460</td><td class="mono">molit_trade:11590:202608</td><td class="mono">succeeded</td><td class="mono">126</td><td class="mono">126</td><td class="mono">0</td><td class="mono">126</td></tr><tr><td class="mono">1043</td><td class="mono">molit_trade:11590:202608</td><td class="mono">succeeded</td><td class="mono">126</td><td class="mono">126</td><td class="mono">0</td><td class="mono">126</td></tr><tr><td class="mono">462</td><td class="mono">molit_trade:11590:202609</td><td class="mono">succeeded</td><td class="mono">82</td><td class="mono">82</td><td class="mono">0</td><td class="mono">82</td></tr><tr><td class="mono">1044</td><td class="mono">molit_trade:11590:202609</td><td class="mono">succeeded</td><td class="mono">82</td><td class="mono">82</td><td class="mono">0</td><td class="mono">82</td></tr><tr><td class="mono">464</td><td class="mono">molit_trade:11590:202610</td><td class="mono">succeeded</td><td class="mono">120</td><td class="mono">120</td><td class="mono">0</td><td class="mono">120</td></tr><tr><td class="mono">1045</td><td class="mono">molit_trade:11590:202610</td><td class="mono">succeeded</td><td class="mono">120</td><td class="mono">120</td><td class="mono">0</td><td class="mono">120</td></tr><tr><td class="mono">467</td><td class="mono">molit_trade:11590:202611</td><td class="mono">succeeded</td><td class="mono">17</td><td class="mono">17</td><td class="mono">0</td><td class="mono">17</td></tr><tr><td class="mono">1046</td><td class="mono">molit_trade:11590:202611</td><td class="mono">succeeded</td><td class="mono">17</td><td class="mono">17</td><td class="mono">0</td><td class="mono">17</td></tr><tr><td class="mono">233</td><td class="mono">molit_trade:11620:202608</td><td class="mono">succeeded</td><td class="mono">122</td><td class="mono">122</td><td class="mono">0</td><td class="mono">122</td></tr><tr><td class="mono">1039</td><td class="mono">molit_trade:11620:202608</td><td class="mono">succeeded</td><td class="mono">122</td><td class="mono">122</td><td class="mono">0</td><td class="mono">122</td></tr><tr><td class="mono">235</td><td class="mono">molit_trade:11620:202609</td><td class="mono">succeeded</td><td class="mono">123</td><td class="mono">123</td><td class="mono">0</td><td class="mono">123</td></tr><tr><td class="mono">1040</td><td class="mono">molit_trade:11620:202609</td><td class="mono">succeeded</td><td class="mono">123</td><td class="mono">123</td><td class="mono">0</td><td class="mono">123</td></tr><tr><td class="mono">237</td><td class="mono">molit_trade:11620:202610</td><td class="mono">succeeded</td><td class="mono">172</td><td class="mono">172</td><td class="mono">0</td><td class="mono">172</td></tr><tr><td class="mono">1041</td><td class="mono">molit_trade:11620:202610</td><td class="mono">succeeded</td><td class="mono">172</td><td class="mono">172</td><td class="mono">0</td><td class="mono">172</td></tr><tr><td class="mono">240</td><td class="mono">molit_trade:11620:202611</td><td class="mono">succeeded</td><td class="mono">56</td><td class="mono">56</td><td class="mono">0</td><td class="mono">56</td></tr><tr><td class="mono">1042</td><td class="mono">molit_trade:11620:202611</td><td class="mono">succeeded</td><td class="mono">56</td><td class="mono">56</td><td class="mono">0</td><td class="mono">56</td></tr></tbody></table></section>
+<section id="G"><h2><span>G</span>잘못된 입력 실험 로그</h2><p>모든 문장을 하나의 트랜잭션 안에서 실행하고 마지막에 되돌렸기 때문에 실제 데이터는 바뀌지 않았다. 12개 입력 모두 의도한 제약조건에서 오류가 났다.</p>
+    <h3>입력 SQL</h3><pre class="code">-- 무결성 실패 사례: 잘못된 입력이 DB에서 거절되는지 실제 오류 메시지로 확인한다.
+-- 모든 문장은 트랜잭션 안에서 실행하고 마지막에 ROLLBACK 하므로 데이터는 바뀌지 않는다.
+\set ON_ERROR_STOP off
+\set VERBOSITY default
+BEGIN;
+\echo '[1] 중복 업무키: 이미 있는 공고(주택관리번호·공고번호)를 다시 INSERT'
+SAVEPOINT s; INSERT INTO announcement (house_manage_no, notice_no, name, house_secd, content_hash, last_source_record_id)
+SELECT house_manage_no, notice_no, 'dup', '01', repeat('0',64), last_source_record_id FROM announcement WHERE house_manage_no='2026000153'; ROLLBACK TO s;
+\echo '[2] 존재하지 않는 부모: 없는 공고 ID의 주택형'
+SAVEPOINT s; INSERT INTO unit_type (announcement_id, model_no, house_type, content_hash, last_source_record_id) VALUES (999999999, '01', '084', repeat('0',64), 1); ROLLBACK TO s;
+\echo '[3] 부모 삭제 시도: 주택형이 참조하는 공고 삭제(ON DELETE RESTRICT)'
+SAVEPOINT s; DELETE FROM announcement WHERE house_manage_no='2026000153'; ROLLBACK TO s;
+\echo '[4] 허용 범위 밖: 음수 분양가'
+SAVEPOINT s; UPDATE unit_type SET max_price_won = -1 WHERE id = (SELECT min(id) FROM unit_type); ROLLBACK TO s;
+\echo '[5] 상태 조합: 확인(verified) 상태인데 전용면적 NULL'
+SAVEPOINT s; UPDATE unit_type SET exclusive_area_m2 = NULL WHERE exclusive_area_status='verified' AND id = (SELECT min(id) FROM unit_type WHERE exclusive_area_status='verified'); ROLLBACK TO s;
+\echo '[6] 날짜 순서: 접수 시작일 &gt; 종료일'
+SAVEPOINT s; UPDATE announcement SET receipt_begin = receipt_end + 1 WHERE house_manage_no='2026000153'; ROLLBACK TO s;
+\echo '[7] 목록 밖 값: 공급유형에 합계 행(special_total) 저장'
+SAVEPOINT s; INSERT INTO allocation SELECT id, 'special_total', 30, last_source_record_id FROM unit_type LIMIT 1; ROLLBACK TO s;
+\echo '[8] 부분 수집을 성공으로 기록(받은 7건 ≠ 전체 10건)'
+SAVEPOINT s; INSERT INTO ingestion_run (service, scope_key, status, finished_at, expected_count, fetched_count) VALUES ('molit_trade','x','succeeded',now(),10,7); ROLLBACK TO s;
+\echo '[9] 공고당 현재 주소 매칭 2건'
+SAVEPOINT s; INSERT INTO address_match (announcement_id, raw_address, method, status) SELECT announcement_id, 'x', 'manual', 'unmatched' FROM address_match WHERE is_current LIMIT 1; ROLLBACK TO s;
+\echo '[10] 시군구 단계로 주소 매칭(트리거)'
+SAVEPOINT s; INSERT INTO address_match (announcement_id, raw_address, method, status, region_code, is_current) SELECT id, 'x', 'manual', 'matched', '1162000000', false FROM announcement LIMIT 1; ROLLBACK TO s;
+\echo '[11] 거래의 해제일이 계약일보다 이름'
+SAVEPOINT s; UPDATE apartment_trade SET cancellation_status='reported_cancelled', cancellation_date = deal_date - 1 WHERE id = (SELECT min(id) FROM apartment_trade); ROLLBACK TO s;
+\echo '[12] 같은 회원이 같은 공고를 관심 목록에 두 번'
+SAVEPOINT s; INSERT INTO watchlist (app_user_id, announcement_id) SELECT app_user_id, announcement_id FROM watchlist LIMIT 1; ROLLBACK TO s;
+ROLLBACK;
+</pre><h3>출력</h3><pre class="code">BEGIN
+[1] 중복 업무키: 이미 있는 공고(주택관리번호·공고번호)를 다시 INSERT
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:8: ERROR:  duplicate key value violates unique constraint "announcement_source_key"
+DETAIL:  Key (source, house_manage_no, notice_no)=(applyhome, 2026000153, 2026000153) already exists.
+ROLLBACK
+[2] 존재하지 않는 부모: 없는 공고 ID의 주택형
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:10: ERROR:  insert or update on table "unit_type" violates foreign key constraint "unit_type_announcement_id_fkey"
+DETAIL:  Key (announcement_id)=(999999999) is not present in table "announcement".
+ROLLBACK
+[3] 부모 삭제 시도: 주택형이 참조하는 공고 삭제(ON DELETE RESTRICT)
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:12: ERROR:  update or delete on table "announcement" violates foreign key constraint "unit_type_announcement_id_fkey" on table "unit_type"
+DETAIL:  Key (id)=(133) is still referenced from table "unit_type".
+ROLLBACK
+[4] 허용 범위 밖: 음수 분양가
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:14: ERROR:  new row for relation "unit_type" violates check constraint "unit_type_max_price_won_check"
+DETAIL:  Failing row contains (1, 1, 01, 084.9076A, 107.6711, 84.9076, inferred, HOUSE_TY 084.9076A 숫자부, 공급/전용 비율 1.268, -1, 42440, 22, 82, 4e68217eb62a906418cc7847b66560a6b85f41775f13414215625a1dfa899744, 2026-11-23 15:39:38.958969+09, 3298).
+ROLLBACK
+[5] 상태 조합: 확인(verified) 상태인데 전용면적 NULL
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:16: ERROR:  new row for relation "unit_type" violates check constraint "unit_type_area_state"
+DETAIL:  Failing row contains (717, 133, 01, 046.9245, 65.0112, null, verified, 청약홈 공고 상세(2026-11-23 확인): "주택형=주거전..., 1277000000, 127700, 10, 4, a75aaf71b65c345ce940ce53272dc626743a71580cb7bd5bc0ebab43dc5e884d, 2026-11-23 15:39:50.623682+09, 16120).
+ROLLBACK
+[6] 날짜 순서: 접수 시작일 &gt; 종료일
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:18: ERROR:  new row for relation "announcement" violates check constraint "announcement_receipt_order"
+DETAIL:  Failing row contains (133, applyhome, 2026000153, 2026000153, 동작 센트럴 동문 디 이스트, 01, 01, 민영, 서울특별시 동작구 상도동 363-10번지 일원, 06937, 100, 서울, 72, 2026-07-02, 2026-07-13, 2026-07-13, 2026-07-17, 2026-07-16, 2026-07-23, 2026-08-03, 2026-08-05, 203002, https://www.applyhome.co.kr/ai/aia/selectAPTLttotPblancDetail.do..., https://dongjak-dmapt.co.kr, 278c15ed0c3fa93de8a90d59764b0478bd2d057768584abf204b78709d1fa1d6, 2026-11-23 15:39:26.437926+09, 2026-11-23 15:41:24.583147+09, 2026-11-23 15:39:26.437926+09, 46577).
+ROLLBACK
+[7] 목록 밖 값: 공급유형에 합계 행(special_total) 저장
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:20: ERROR:  new row for relation "allocation" violates check constraint "allocation_supply_category_check"
+DETAIL:  Failing row contains (1, special_total, 30, 3298).
+ROLLBACK
+[8] 부분 수집을 성공으로 기록(받은 7건 ≠ 전체 10건)
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:22: ERROR:  new row for relation "ingestion_run" violates check constraint "ingestion_run_complete_success"
+DETAIL:  Failing row contains (1051, molit_trade, x, {}, 2026-11-23 16:25:18.764789+09, 2026-11-23 16:25:18.764789+09, succeeded, 10, 7, null, null, null).
+ROLLBACK
+[9] 공고당 현재 주소 매칭 2건
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:24: ERROR:  duplicate key value violates unique constraint "address_match_one_current"
+DETAIL:  Key (announcement_id)=(1) already exists.
+ROLLBACK
+[10] 시군구 단계로 주소 매칭(트리거)
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:26: ERROR:  address_match.region_code(1162000000)는 읍면동 이하 법정동이어야 합니다
+CONTEXT:  PL/pgSQL function address_match_check_level() line 4 at RAISE
+ROLLBACK
+[11] 거래의 해제일이 계약일보다 이름
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:28: ERROR:  new row for relation "apartment_trade" violates check constraint "apartment_trade_cancel_date"
+DETAIL:  Failing row contains (1, 1162010200, 11620, 201905, 11620-183, 신림푸르지오, null, 1730, 22, 2005, 2019-05-09, 860000000, 138.7400, reported_cancelled, 2019-05-08, null, null, f90c00768e87a01019e87c396e69c479949651bdb1c07c632d625210d0a66753, 1, 3, 3, t, 3301).
+ROLLBACK
+[12] 같은 회원이 같은 공고를 관심 목록에 두 번
+SAVEPOINT
+psql:database-project/database/queries/integrity-failures.sql:30: ERROR:  duplicate key value violates unique constraint "watchlist_user_announcement"
+DETAIL:  Key (app_user_id, announcement_id)=(1, 1) already exists.
+ROLLBACK
+ROLLBACK
+</pre></section>
+<section id="H"><h2><span>H</span>전용면적 대조표</h2><p>관악구, 동작구, 금천구 공고의 주택형 132개를 청약홈 공고 상세 페이지와 비교한 결과다. 페이지에는 주택형이 주거전용면적이라는 설명이 있고, 주택형, 공급면적, 일반 및 특별공급 세대수, 분양가가 131개 모두 적재한 값과 같았다. 2024000586 공고는 상세 페이지가 없어 추정값으로 두었다. supply_ratio는 공급면적을 전용면적으로 나눈 값이다.</p>
+    <table class="small"><thead><tr><th>house_manage_no</th><th>name</th><th>model_no</th><th>house_type</th><th>supply_area_m2</th><th>exclusive_area_m2</th><th>supply_ratio</th><th>reported_general_households</th><th>reported_special_households</th><th>max_price_raw</th><th>exclusive_area_status</th></tr></thead><tbody><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>01</td><td>046.9245</td><td>65.0112</td><td>46.9245</td><td>1.385</td><td>10</td><td>4</td><td>127700</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>02</td><td>051.9425</td><td>72.1621</td><td>51.9425</td><td>1.389</td><td>2</td><td>3</td><td>138200</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>03</td><td>053.9145</td><td>74.4000</td><td>53.9145</td><td>1.380</td><td>1</td><td>5</td><td>148800</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>04</td><td>056.2527A</td><td>79.5234</td><td>56.2527</td><td>1.414</td><td>2</td><td>1</td><td>158900</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>05</td><td>056.7074B</td><td>79.6799</td><td>56.7074</td><td>1.405</td><td>3</td><td>1</td><td>156500</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>06</td><td>058.6784A</td><td>80.7309</td><td>58.6784</td><td>1.376</td><td>4</td><td>7</td><td>164700</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>07</td><td>058.5476B</td><td>81.1042</td><td>58.5476</td><td>1.385</td><td>4</td><td>3</td><td>164200</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>08</td><td>058.8959C</td><td>81.9110</td><td>58.8959</td><td>1.391</td><td>3</td><td>3</td><td>161300</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>09</td><td>059.7098</td><td>82.1769</td><td>59.7098</td><td>1.376</td><td>3</td><td>7</td><td>167100</td><td>verified</td></tr><tr><td>2026000153</td><td>동작 센트럴 동문 디 이스트</td><td>10</td><td>062.6550</td><td>87.0086</td><td>62.6550</td><td>1.389</td><td>2</td><td>4</td><td>170700</td><td>verified</td></tr><tr><td>2026000241</td><td>드파인 아르티아</td><td>01</td><td>059.8902A</td><td>89.9361</td><td>59.8902</td><td>1.502</td><td>10</td><td>11</td><td>224000</td><td>verified</td></tr><tr><td>2026000241</td><td>드파인 아르티아</td><td>02</td><td>059.9055B</td><td>90.1096</td><td>59.9055</td><td>1.504</td><td>10</td><td>7</td><td>226200</td><td>verified</td></tr><tr><td>2026000241</td><td>드파인 아르티아</td><td>03</td><td>074.9117A</td><td>111.3802</td><td>74.9117</td><td>1.487</td><td>11</td><td>12</td><td>249000</td><td>verified</td></tr><tr><td>2026000241</td><td>드파인 아르티아</td><td>04</td><td>084.8554A</td><td>126.8837</td><td>84.8554</td><td>1.495</td><td>5</td><td>0</td><td>263000</td><td>verified</td></tr><tr><td>2026000241</td><td>드파인 아르티아</td><td>05</td><td>084.0000B</td><td>126.2619</td><td>84.0000</td><td>1.503</td><td>24</td><td>32</td><td>276000</td><td>verified</td></tr><tr><td>2026000241</td><td>드파인 아르티아</td><td>06</td><td>084.0000C</td><td>124.7641</td><td>84.0000</td><td>1.485</td><td>15</td><td>22</td><td>273200</td><td>verified</td></tr><tr><td>2026000241</td><td>드파인 아르티아</td><td>07</td><td>109.8652A</td><td>162.5899</td><td>109.8652</td><td>1.480</td><td>10</td><td>2</td><td>306000</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>01</td><td>039.3700A</td><td>53.2928</td><td>39.3700</td><td>1.354</td><td>5</td><td>1</td><td>122450</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>02</td><td>039.9000C</td><td>54.1181</td><td>39.9000</td><td>1.356</td><td>2</td><td>0</td><td>121850</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>03</td><td>049.8300A</td><td>67.6036</td><td>49.8300</td><td>1.357</td><td>3</td><td>0</td><td>164780</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>04</td><td>049.7000B</td><td>68.0504</td><td>49.7000</td><td>1.369</td><td>4</td><td>0</td><td>167510</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>05</td><td>059.8700A</td><td>81.6972</td><td>59.8700</td><td>1.365</td><td>92</td><td>102</td><td>222210</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>06</td><td>059.8800B</td><td>81.6498</td><td>59.8800</td><td>1.364</td><td>6</td><td>2</td><td>209150</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>07</td><td>059.9200C</td><td>81.9500</td><td>59.9200</td><td>1.368</td><td>25</td><td>24</td><td>222860</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>08</td><td>059.8800D</td><td>81.5798</td><td>59.8800</td><td>1.362</td><td>46</td><td>56</td><td>219610</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>09</td><td>059.9700E</td><td>81.8328</td><td>59.9700</td><td>1.365</td><td>9</td><td>7</td><td>224700</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>10</td><td>059.9700F</td><td>81.9628</td><td>59.9700</td><td>1.367</td><td>10</td><td>7</td><td>209950</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>11</td><td>084.9000A</td><td>114.3484</td><td>84.9000</td><td>1.347</td><td>8</td><td>13</td><td>295890</td><td>verified</td></tr><tr><td>2026000120</td><td>써밋 더힐</td><td>12</td><td>084.7800C</td><td>113.9878</td><td>84.7800</td><td>1.345</td><td>1</td><td>9</td><td>297820</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>01</td><td>036.9596</td><td>51.6683</td><td>36.9596</td><td>1.398</td><td>20</td><td>23</td><td>116370</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>02</td><td>044.7166</td><td>61.5864</td><td>44.7166</td><td>1.377</td><td>4</td><td>5</td><td>138760</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>03</td><td>051.8088A</td><td>70.2520</td><td>51.8088</td><td>1.356</td><td>4</td><td>5</td><td>169590</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>04</td><td>051.7802B</td><td>70.4537</td><td>51.7802</td><td>1.361</td><td>3</td><td>5</td><td>170080</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>05</td><td>051.7611C</td><td>70.8559</td><td>51.7611</td><td>1.369</td><td>10</td><td>12</td><td>171050</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>06</td><td>059.9912A</td><td>82.3556</td><td>59.9912</td><td>1.373</td><td>6</td><td>5</td><td>217940</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>07</td><td>059.9866B</td><td>82.1289</td><td>59.9866</td><td>1.369</td><td>4</td><td>1</td><td>215280</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>08</td><td>084.9549A</td><td>115.6564</td><td>84.9549</td><td>1.361</td><td>32</td><td>41</td><td>274640</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>09</td><td>084.9645B</td><td>115.2732</td><td>84.9645</td><td>1.357</td><td>26</td><td>33</td><td>276470</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>10</td><td>084.9145C</td><td>114.8944</td><td>84.9145</td><td>1.353</td><td>17</td><td>20</td><td>271190</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>11</td><td>084.9898T</td><td>115.2505</td><td>84.9898</td><td>1.356</td><td>3</td><td>3</td><td>279580</td><td>verified</td></tr><tr><td>2026000116</td><td>아크로 리버스카이</td><td>12</td><td>140.8560P</td><td>191.5634</td><td>140.8560</td><td>1.360</td><td>3</td><td>0</td><td>492800</td><td>verified</td></tr><tr><td>2026000094</td><td>라클라체자이드파인</td><td>01</td><td>059.9116A</td><td>86.0898</td><td>59.9116</td><td>1.437</td><td>60</td><td>72</td><td>215010</td><td>verified</td></tr><tr><td>2026000094</td><td>라클라체자이드파인</td><td>02</td><td>059.8054B</td><td>86.5559</td><td>59.8054</td><td>1.447</td><td>5</td><td>4</td><td>218990</td><td>verified</td></tr><tr><td>2026000094</td><td>라클라체자이드파인</td><td>03</td><td>059.9537C</td><td>86.1125</td><td>59.9537</td><td>1.436</td><td>16</td><td>12</td><td>220880</td><td>verified</td></tr><tr><td>2026000094</td><td>라클라체자이드파인</td><td>04</td><td>084.9634A</td><td>110.5586</td><td>84.9634</td><td>1.301</td><td>28</td><td>37</td><td>258510</td><td>verified</td></tr><tr><td>2026000094</td><td>라클라체자이드파인</td><td>05</td><td>084.9995B</td><td>110.9623</td><td>84.9995</td><td>1.305</td><td>40</td><td>51</td><td>251350</td><td>verified</td></tr><tr><td>2026000094</td><td>라클라체자이드파인</td><td>06</td><td>084.9712C</td><td>110.4839</td><td>84.9712</td><td>1.300</td><td>10</td><td>10</td><td>258320</td><td>verified</td></tr><tr><td>2026000094</td><td>라클라체자이드파인</td><td>07</td><td>106.9502A</td><td>135.8696</td><td>106.9502</td><td>1.270</td><td>21</td><td>3</td><td>301310</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>01</td><td>044.7578A</td><td>61.7589</td><td>44.7578</td><td>1.380</td><td>12</td><td>15</td><td>106850</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>02</td><td>044.7578B</td><td>61.7589</td><td>44.7578</td><td>1.380</td><td>3</td><td>5</td><td>112760</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>03</td><td>049.5998A</td><td>68.1296</td><td>49.5998</td><td>1.374</td><td>24</td><td>29</td><td>121500</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>04</td><td>049.5998B</td><td>68.1296</td><td>49.5998</td><td>1.374</td><td>10</td><td>12</td><td>130080</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>05</td><td>049.0506C</td><td>67.3996</td><td>49.0506</td><td>1.374</td><td>2</td><td>4</td><td>135600</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>06</td><td>059.8988A</td><td>82.4470</td><td>59.8988</td><td>1.376</td><td>3</td><td>1</td><td>174300</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>07</td><td>059.4198B</td><td>82.0019</td><td>59.4198</td><td>1.380</td><td>3</td><td>2</td><td>172380</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>08</td><td>074.8268</td><td>101.2273</td><td>74.8268</td><td>1.353</td><td>2</td><td>3</td><td>194200</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>09</td><td>084.8178A</td><td>114.7243</td><td>84.8178</td><td>1.353</td><td>10</td><td>19</td><td>224460</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>10</td><td>084.8280B</td><td>115.5847</td><td>84.8280</td><td>1.363</td><td>3</td><td>1</td><td>215690</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>11</td><td>084.3466C</td><td>114.1613</td><td>84.3466</td><td>1.353</td><td>1</td><td>0</td><td>213280</td><td>verified</td></tr><tr><td>2025000430</td><td>힐스테이트 이수역센트럴</td><td>12</td><td>084.8937D</td><td>114.8339</td><td>84.8937</td><td>1.353</td><td>3</td><td>3</td><td>227850</td><td>verified</td></tr><tr><td>2024000546</td><td>한신더휴 하이엔에듀포레</td><td>01</td><td>045.9900</td><td>62.0444</td><td>45.9900</td><td>1.349</td><td>8</td><td>5</td><td>54190</td><td>verified</td></tr><tr><td>2024000546</td><td>한신더휴 하이엔에듀포레</td><td>02</td><td>059.9600A</td><td>81.1798</td><td>59.9600</td><td>1.354</td><td>21</td><td>20</td><td>68950</td><td>verified</td></tr><tr><td>2024000546</td><td>한신더휴 하이엔에듀포레</td><td>03</td><td>059.9600B</td><td>80.9427</td><td>59.9600</td><td>1.350</td><td>6</td><td>9</td><td>67390</td><td>verified</td></tr><tr><td>2024000546</td><td>한신더휴 하이엔에듀포레</td><td>04</td><td>059.9000C</td><td>82.0502</td><td>59.9000</td><td>1.370</td><td>4</td><td>5</td><td>67600</td><td>verified</td></tr><tr><td>2024000586</td><td>동작구수방사 공공분양주택(본청약)</td><td>01</td><td>059.0000O</td><td>89.0000</td><td>59.0000</td><td>1.508</td><td>9</td><td>30</td><td>95327</td><td>inferred</td></tr><tr><td>2024000245</td><td>동작 보라매역 프리센트</td><td>01</td><td>042.7600C</td><td>69.8637</td><td>42.7600</td><td>1.634</td><td>15</td><td>13</td><td>67400</td><td>verified</td></tr><tr><td>2024000245</td><td>동작 보라매역 프리센트</td><td>02</td><td>043.2117A</td><td>70.6017</td><td>43.2117</td><td>1.634</td><td>17</td><td>16</td><td>68500</td><td>verified</td></tr><tr><td>2024000245</td><td>동작 보라매역 프리센트</td><td>03</td><td>043.2117B</td><td>70.6017</td><td>43.2117</td><td>1.634</td><td>13</td><td>15</td><td>68900</td><td>verified</td></tr><tr><td>2024000245</td><td>동작 보라매역 프리센트</td><td>04</td><td>043.2117D</td><td>70.6017</td><td>43.2117</td><td>1.634</td><td>2</td><td>0</td><td>68700</td><td>verified</td></tr><tr><td>2023000465</td><td>힐스테이트 관악센트씨엘</td><td>01</td><td>058.9200A</td><td>83.5600</td><td>58.9200</td><td>1.418</td><td>2</td><td>0</td><td>87920</td><td>verified</td></tr><tr><td>2023000465</td><td>힐스테이트 관악센트씨엘</td><td>02</td><td>058.9000B</td><td>83.5300</td><td>58.9000</td><td>1.418</td><td>7</td><td>10</td><td>90080</td><td>verified</td></tr><tr><td>2023000465</td><td>힐스테이트 관악센트씨엘</td><td>03</td><td>059.9600A</td><td>83.2400</td><td>59.9600</td><td>1.388</td><td>1</td><td>0</td><td>88640</td><td>verified</td></tr><tr><td>2023000465</td><td>힐스테이트 관악센트씨엘</td><td>04</td><td>059.9800B</td><td>86.9700</td><td>59.9800</td><td>1.450</td><td>22</td><td>21</td><td>90610</td><td>verified</td></tr><tr><td>2023000465</td><td>힐스테이트 관악센트씨엘</td><td>05</td><td>059.9700C</td><td>86.6100</td><td>59.9700</td><td>1.444</td><td>19</td><td>19</td><td>90080</td><td>verified</td></tr><tr><td>2023000404</td><td>상도 푸르지오 클라베뉴</td><td>01</td><td>059.8166A</td><td>79.9695</td><td>59.8166</td><td>1.337</td><td>116</td><td>110</td><td>103108</td><td>verified</td></tr><tr><td>2023000404</td><td>상도 푸르지오 클라베뉴</td><td>02</td><td>059.9425B</td><td>81.9060</td><td>59.9425</td><td>1.366</td><td>19</td><td>16</td><td>102480</td><td>verified</td></tr><tr><td>2023000404</td><td>상도 푸르지오 클라베뉴</td><td>03</td><td>074.9953A</td><td>100.0151</td><td>74.9953</td><td>1.334</td><td>78</td><td>74</td><td>126476</td><td>verified</td></tr><tr><td>2023000404</td><td>상도 푸르지오 클라베뉴</td><td>04</td><td>084.9198A</td><td>113.0389</td><td>84.9198</td><td>1.331</td><td>98</td><td>90</td><td>139393</td><td>verified</td></tr><tr><td>2023000404</td><td>상도 푸르지오 클라베뉴</td><td>05</td><td>084.6246B</td><td>112.4195</td><td>84.6246</td><td>1.328</td><td>78</td><td>74</td><td>135846</td><td>verified</td></tr><tr><td>2023000404</td><td>상도 푸르지오 클라베뉴</td><td>06</td><td>084.4744C</td><td>112.8881</td><td>84.4744</td><td>1.336</td><td>12</td><td>6</td><td>136021</td><td>verified</td></tr><tr><td>2023000255</td><td>서울대벤처타운역 푸르지오</td><td>01</td><td>051.9836</td><td>70.2279</td><td>51.9836</td><td>1.351</td><td>14</td><td>10</td><td>65890</td><td>verified</td></tr><tr><td>2023000255</td><td>서울대벤처타운역 푸르지오</td><td>02</td><td>059.9854</td><td>80.9861</td><td>59.9854</td><td>1.350</td><td>23</td><td>19</td><td>75230</td><td>verified</td></tr><tr><td>2023000255</td><td>서울대벤처타운역 푸르지오</td><td>03</td><td>074.9266B</td><td>101.7516</td><td>74.9266</td><td>1.358</td><td>2</td><td>0</td><td>85370</td><td>verified</td></tr><tr><td>2023000255</td><td>서울대벤처타운역 푸르지오</td><td>04</td><td>084.9843A</td><td>113.0425</td><td>84.9843</td><td>1.330</td><td>38</td><td>35</td><td>102950</td><td>verified</td></tr><tr><td>2023000255</td><td>서울대벤처타운역 푸르지오</td><td>05</td><td>084.9828B</td><td>113.3888</td><td>84.9828</td><td>1.334</td><td>22</td><td>19</td><td>101200</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>01</td><td>059.1669A</td><td>73.8440</td><td>59.1669</td><td>1.248</td><td>2</td><td>1</td><td>87600</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>02</td><td>059.1638B</td><td>75.1358</td><td>59.1638</td><td>1.270</td><td>1</td><td>0</td><td>87800</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>03</td><td>059.5063C</td><td>74.1825</td><td>59.5063</td><td>1.247</td><td>2</td><td>0</td><td>88000</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>04</td><td>059.8811D</td><td>74.5917</td><td>59.8811</td><td>1.246</td><td>1</td><td>0</td><td>88500</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>05</td><td>060.5723E</td><td>75.6677</td><td>60.5723</td><td>1.249</td><td>1</td><td>0</td><td>88400</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>06</td><td>061.7919F</td><td>76.9256</td><td>61.7919</td><td>1.245</td><td>1</td><td>0</td><td>87800</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>07</td><td>068.5534A</td><td>84.8426</td><td>68.5534</td><td>1.238</td><td>1</td><td>5</td><td>74700</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>08</td><td>068.5501B</td><td>86.1690</td><td>68.5501</td><td>1.257</td><td>2</td><td>1</td><td>79700</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>09</td><td>068.7601C</td><td>85.1956</td><td>68.7601</td><td>1.239</td><td>1</td><td>5</td><td>78800</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>10</td><td>068.7509D</td><td>85.3333</td><td>68.7509</td><td>1.241</td><td>1</td><td>4</td><td>79000</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>11</td><td>068.6006E</td><td>85.2568</td><td>68.6006</td><td>1.243</td><td>2</td><td>1</td><td>77400</td><td>verified</td></tr><tr><td>2022000364</td><td>신독산 솔리힐 뉴포레</td><td>12</td><td>068.7390F</td><td>85.1249</td><td>68.7390</td><td>1.238</td><td>2</td><td>1</td><td>78800</td><td>verified</td></tr><tr><td>2022000119</td><td>서울대입구역 더하이브 센트럴</td><td>01</td><td>054.9200</td><td>76.4655</td><td>54.9200</td><td>1.392</td><td>3</td><td>1</td><td>63600</td><td>verified</td></tr><tr><td>2022000119</td><td>서울대입구역 더하이브 센트럴</td><td>02</td><td>059.7400A</td><td>83.9118</td><td>59.7400</td><td>1.405</td><td>11</td><td>10</td><td>74000</td><td>verified</td></tr><tr><td>2022000119</td><td>서울대입구역 더하이브 센트럴</td><td>03</td><td>059.7400B</td><td>83.9118</td><td>59.7400</td><td>1.405</td><td>2</td><td>4</td><td>72900</td><td>verified</td></tr><tr><td>2022000119</td><td>서울대입구역 더하이브 센트럴</td><td>04</td><td>059.7400C</td><td>83.8118</td><td>59.7400</td><td>1.403</td><td>2</td><td>2</td><td>72900</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>01</td><td>035.7100</td><td>42.8800</td><td>35.7100</td><td>1.201</td><td>1</td><td>0</td><td>45000</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>02</td><td>038.3400</td><td>45.6900</td><td>38.3400</td><td>1.192</td><td>9</td><td>0</td><td>45000</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>03</td><td>045.8500</td><td>54.2000</td><td>45.8500</td><td>1.182</td><td>1</td><td>0</td><td>53000</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>04</td><td>049.5700</td><td>58.3100</td><td>49.5700</td><td>1.176</td><td>1</td><td>0</td><td>48000</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>05</td><td>050.4600</td><td>59.4100</td><td>50.4600</td><td>1.177</td><td>1</td><td>0</td><td>57000</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>06</td><td>053.5100</td><td>63.2300</td><td>53.5100</td><td>1.182</td><td>1</td><td>0</td><td>56000</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>07</td><td>055.3400</td><td>65.3200</td><td>55.3400</td><td>1.180</td><td>9</td><td>0</td><td>59900</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>08</td><td>056.4500</td><td>66.3400</td><td>56.4500</td><td>1.175</td><td>9</td><td>0</td><td>59900</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>09</td><td>056.4600</td><td>66.3300</td><td>56.4600</td><td>1.175</td><td>10</td><td>0</td><td>59900</td><td>verified</td></tr><tr><td>2021000515</td><td>신림스카이아파트</td><td>10</td><td>056.5600</td><td>66.3900</td><td>56.5600</td><td>1.174</td><td>1</td><td>0</td><td>59900</td><td>verified</td></tr><tr><td>2021000120</td><td>관악 중앙하이츠 포레</td><td>01</td><td>046.6783</td><td>59.8007</td><td>46.6783</td><td>1.281</td><td>13</td><td>13</td><td>53640</td><td>verified</td></tr><tr><td>2021000120</td><td>관악 중앙하이츠 포레</td><td>02</td><td>063.3633</td><td>80.1468</td><td>63.3633</td><td>1.265</td><td>5</td><td>3</td><td>67710</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>01</td><td>059.9818A</td><td>80.4838</td><td>59.9818</td><td>1.342</td><td>107</td><td>0</td><td>97380</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>02</td><td>059.9851B</td><td>81.5356</td><td>59.9851</td><td>1.359</td><td>27</td><td>0</td><td>98650</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>03</td><td>059.6984C</td><td>81.0073</td><td>59.6984</td><td>1.357</td><td>33</td><td>0</td><td>99790</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>04</td><td>074.9587A</td><td>97.3456</td><td>74.9587</td><td>1.299</td><td>136</td><td>0</td><td>115840</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>05</td><td>074.9853B</td><td>98.4713</td><td>74.9853</td><td>1.313</td><td>40</td><td>0</td><td>117170</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>06</td><td>084.9952A</td><td>109.3405</td><td>84.9952</td><td>1.286</td><td>45</td><td>0</td><td>127340</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>07</td><td>084.9833B</td><td>110.6724</td><td>84.9833</td><td>1.302</td><td>28</td><td>0</td><td>128880</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>08</td><td>084.9807C</td><td>110.0321</td><td>84.9807</td><td>1.295</td><td>20</td><td>0</td><td>129640</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>09</td><td>084.9650D</td><td>111.5269</td><td>84.9650</td><td>1.313</td><td>6</td><td>0</td><td>127440</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>10</td><td>110.9878A</td><td>140.9080</td><td>110.9878</td><td>1.270</td><td>16</td><td>0</td><td>159550</td><td>verified</td></tr><tr><td>2020000608</td><td>상도역 롯데캐슬</td><td>11</td><td>110.9996B</td><td>141.1303</td><td>110.9996</td><td>1.271</td><td>16</td><td>0</td><td>161300</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>01</td><td>059.9800</td><td>82.5700</td><td>59.9800</td><td>1.377</td><td>18</td><td>13</td><td>70170</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>02</td><td>059.7600</td><td>82.3000</td><td>59.7600</td><td>1.377</td><td>10</td><td>8</td><td>69940</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>03</td><td>059.9300</td><td>82.2700</td><td>59.9300</td><td>1.373</td><td>14</td><td>10</td><td>68410</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>04</td><td>059.6400</td><td>82.2400</td><td>59.6400</td><td>1.379</td><td>2</td><td>0</td><td>66880</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>05</td><td>084.9400</td><td>112.1800</td><td>84.9400</td><td>1.321</td><td>70</td><td>0</td><td>100450</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>06</td><td>084.9900</td><td>112.9100</td><td>84.9900</td><td>1.329</td><td>39</td><td>0</td><td>100590</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>07</td><td>084.9600</td><td>112.0600</td><td>84.9600</td><td>1.319</td><td>172</td><td>0</td><td>99320</td><td>verified</td></tr><tr><td>2020000551</td><td>흑석리버파크자이</td><td>08</td><td>120.4300</td><td>149.2800</td><td>120.4300</td><td>1.240</td><td>1</td><td>0</td><td>122760</td><td>verified</td></tr></tbody></table></section>
+<section id="I"><h2><span>I</span>실행계획 사전 측정</h2><p>같은 데이터와 같은 질의에서 <code>apartment_trade_compare</code> 인덱스가 있을 때와 없을 때를 비교했다. 인덱스는 트랜잭션 안에서 지웠다가 되돌렸다. 한 번만 측정한 값이라 최종 단계에서 반복해서 다시 측정할 예정이다.</p>
+    <h3>입력</h3><pre class="code">-- 인덱스 전후 실행계획 비교: 참고 거래 조회(같은 법정동 + 12개월 + 전용 ±5%)
+-- 같은 데이터·같은 질의에서 apartment_trade_compare 인덱스 유무만 바꾼다. 인덱스 제거는 트랜잭션 안에서 하고 ROLLBACK.
+\set region '\'1159010200\''
+\set d1 '\'2025-07-02\''
+\set d2 '\'2026-07-01\''
+\set amin 55.7449
+\set amax 61.6127
+SELECT count(*) AS total_trades, pg_size_pretty(pg_relation_size('apartment_trade')) AS table_size,
+       pg_size_pretty(pg_relation_size('apartment_trade_compare')) AS index_size FROM apartment_trade;
+ANALYZE apartment_trade;
+\echo '== [A] 인덱스 있음 (워밍업 1회 후 측정) =='
+SELECT count(*) FROM apartment_trade WHERE region_code = :region AND deal_date BETWEEN :d1 AND :d2 AND exclusive_area_m2 BETWEEN :amin AND :amax;
+EXPLAIN (ANALYZE, BUFFERS, COSTS)
+SELECT count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY price_won)
+FROM apartment_trade
+WHERE region_code = :region AND deal_date BETWEEN :d1 AND :d2 AND exclusive_area_m2 BETWEEN :amin AND :amax
+  AND cancellation_status = 'not_reported' AND is_present_in_latest;
+BEGIN;
+DROP INDEX apartment_trade_compare;
+\echo '== [B] 인덱스 없음 =='
+EXPLAIN (ANALYZE, BUFFERS, COSTS)
+SELECT count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY price_won)
+FROM apartment_trade
+WHERE region_code = :region AND deal_date BETWEEN :d1 AND :d2 AND exclusive_area_m2 BETWEEN :amin AND :amax
+  AND cancellation_status = 'not_reported' AND is_present_in_latest;
+ROLLBACK;
+\echo '== [C] 전체 비교 함수(주택형 4,299개) 실행 시간 =='
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, SUMMARY ON) SELECT count(*) FROM unit_comparison();
+</pre><h3>출력</h3><pre class="code"> total_trades | table_size | index_size 
+--------------+------------+------------
+        38844 | 10024 kB   | 2728 kB
+(1 row)
+
+ANALYZE
+== [A] 인덱스 있음 (워밍업 1회 후 측정) ==
+ count 
+-------
+   130
+(1 row)
+
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=659.09..659.10 rows=1 width=16) (actual time=0.149..0.149 rows=1 loops=1)
+   Buffers: shared hit=114
+   -&gt;  Index Scan using apartment_trade_compare on apartment_trade  (cost=0.41..657.33 rows=234 width=8) (actual time=0.008..0.126 rows=126 loops=1)
+         Index Cond: ((region_code = '1159010200'::bpchar) AND (deal_date &gt;= '2025-07-02'::date) AND (deal_date &lt;= '2026-07-01'::date) AND (exclusive_area_m2 &gt;= 55.7449) AND (exclusive_area_m2 &lt;= 61.6127))
+         Filter: (is_present_in_latest AND (cancellation_status = 'not_reported'::text))
+         Rows Removed by Filter: 4
+         Buffers: shared hit=106
+ Planning:
+   Buffers: shared hit=30
+ Planning Time: 0.065 ms
+ Execution Time: 0.163 ms
+(11 rows)
+
+BEGIN
+DROP INDEX
+== [B] 인덱스 없음 ==
+                                                                                                                                     QUERY PLAN                                                                                                                                     
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate  (cost=2225.86..2225.87 rows=1 width=16) (actual time=4.866..4.867 rows=1 loops=1)
+   Buffers: shared hit=1253
+   -&gt;  Seq Scan on apartment_trade  (cost=0.00..2224.10 rows=234 width=8) (actual time=3.244..4.847 rows=126 loops=1)
+         Filter: (is_present_in_latest AND (deal_date &gt;= '2025-07-02'::date) AND (deal_date &lt;= '2026-07-01'::date) AND (exclusive_area_m2 &gt;= 55.7449) AND (exclusive_area_m2 &lt;= 61.6127) AND (region_code = '1159010200'::bpchar) AND (cancellation_status = 'not_reported'::text))
+         Rows Removed by Filter: 38718
+         Buffers: shared hit=1253
+ Planning:
+   Buffers: shared hit=4
+ Planning Time: 0.062 ms
+ Execution Time: 4.878 ms
+(10 rows)
+
+ROLLBACK
+== [C] 전체 비교 함수(주택형 4,299개) 실행 시간 ==
+                                                     QUERY PLAN                                                     
+--------------------------------------------------------------------------------------------------------------------
+ Aggregate (actual time=36.141..36.143 rows=1 loops=1)
+   Buffers: shared hit=591
+   -&gt;  Hash Left Join (actual time=35.489..36.039 rows=4299 loops=1)
+         Hash Cond: (p.unit_type_id = p_1.unit_type_id)
+         Buffers: shared hit=591
+         CTE periods
+           -&gt;  Nested Loop Left Join (actual time=3.553..33.663 rows=4299 loops=1)
+                 Join Filter: (COALESCE(a.notice_date) IS NOT NULL)
+                 Buffers: shared hit=591
+                 -&gt;  Hash Left Join (actual time=1.453..3.643 rows=4299 loops=1)
+                       Hash Cond: (u.announcement_id = am.announcement_id)
+                       Buffers: shared hit=588
+                       -&gt;  Hash Join (actual time=0.884..2.529 rows=4299 loops=1)
+                             Hash Cond: (u.announcement_id = a.id)
+                             Buffers: shared hit=479
+                             -&gt;  Seq Scan on unit_type u (actual time=0.002..0.505 rows=4299 loops=1)
+                                   Buffers: shared hit=140
+                             -&gt;  Hash (actual time=0.878..0.878 rows=2804 loops=1)
+                                   Buckets: 4096  Batches: 1  Memory Usage: 164kB
+                                   Buffers: shared hit=339
+                                   -&gt;  Seq Scan on announcement a (actual time=0.103..0.749 rows=2804 loops=1)
+                                         Buffers: shared hit=339
+                       -&gt;  Hash (actual time=0.566..0.566 rows=2804 loops=1)
+                             Buckets: 4096  Batches: 1  Memory Usage: 187kB
+                             Buffers: shared hit=109
+                             -&gt;  Seq Scan on address_match am (actual time=0.003..0.411 rows=2804 loops=1)
+                                   Filter: is_current
+                                   Buffers: shared hit=109
+                 -&gt;  Result (actual time=0.007..0.007 rows=1 loops=4299)
+                       Buffers: shared hit=3
+                       SubPlan 1
+                         -&gt;  Sort (actual time=0.006..0.006 rows=13 loops=4299)
+                               Sort Key: m.m
+                               Sort Method: quicksort  Memory: 25kB
+                               Buffers: shared hit=3
+                               -&gt;  Function Scan on generate_series m (actual time=0.002..0.005 rows=13 loops=4299)
+         -&gt;  CTE Scan on periods p (actual time=3.554..3.696 rows=4299 loops=1)
+               Buffers: shared hit=453
+         -&gt;  Hash (actual time=31.929..31.930 rows=1273 loops=1)
+               Buckets: 2048 (originally 1024)  Batches: 1 (originally 1)  Memory Usage: 66kB
+               Buffers: shared hit=138
+               -&gt;  CTE Scan on periods p_1 (actual time=0.410..31.790 rows=1273 loops=1)
+                     Filter: ((region_code IS NOT NULL) AND (required_months IS NOT NULL))
+                     Rows Removed by Filter: 3026
+                     Buffers: shared hit=138
+ Planning:
+   Buffers: shared hit=902
+ Planning Time: 1.685 ms
+ Execution Time: 36.202 ms
+(49 rows)
+
+</pre></section>
+<section id="J"><h2><span>J</span>자동 테스트 결과</h2><p><code>npm test</code>로 실행한 결과다. API 모듈 테스트 14개와 데이터베이스 테스트 23개로 이루어져 있고, 데이터베이스 테스트는 실행할 때마다 테스트용 데이터베이스를 새로 만들어 고정된 표본을 넣는다.</p><pre class="code">▶ 공고·주택형 적재
+  ✔ 같은 응답을 두 번 적재해도 업무 행은 늘지 않고 원본 관측만 쌓인다 (7.683917ms)
+  ✔ 원천 내용이 바뀌면 같은 행을 갱신하고 변경 시각을 남긴다 (1.9825ms)
+  ✔ 주택형과 말단 공급유형을 적재하고, 확인된 전용면적은 재수집이 덮어쓰지 않는다 (12.360333ms)
+  ✔ 부모 공고가 없는 주택형은 거절하고 원본만 남긴다 (1.967417ms)
+✔ 공고·주택형 적재 (128.118458ms)
+▶ 실거래 적재·재수집·정정
+  ✔ 속성이 모두 같은 두 거래를 하나로 합치지 않는다 (8.516917ms)
+  ✔ 같은 응답의 재적재는 행을 늘리지 않는다 (3.959ms)
+  ✔ 해제 표시는 같은 거래 행의 상태만 바꾼다 (3.623541ms)
+  ✔ 금액 정정은 새 거래로 들어오고 이전 값은 삭제하지 않고 최신 수집에 없음으로 표시한다 (3.454292ms)
+  ✔ API 실패는 기존 거래를 지우지 않고 실행만 실패로 남긴다 (1.271ms)
+  ✔ 적재 도중 오류가 나면 그 실행의 원본·업무 행이 모두 롤백된다 (3.728167ms)
+  ✔ 정상적인 0건 응답은 성공한 수집이며, 그 달의 거래가 없음을 뜻한다 (1.339084ms)
+✔ 실거래 적재·재수집·정정 (26.203667ms)
+▶ DB 제약조건이 잘못된 입력을 거절한다
+  ✔ 중복 업무키(UNIQUE) (1.984791ms)
+  ✔ 존재하지 않는 부모(FK) (6.219416ms)
+  ✔ 음수 금액(CHECK) (3.3955ms)
+  ✔ 면적 상태와 값의 불일치(CHECK) (3.225334ms)
+  ✔ 전용면적 &gt; 공급면적(CHECK) (3.362333ms)
+  ✔ 접수 시작 &gt; 종료(CHECK) (3.6115ms)
+  ✔ 공급 세부유형 목록 밖의 값(CHECK) (3.338875ms)
+  ✔ 부분 성공을 성공으로 기록(CHECK) (3.109875ms)
+  ✔ 공고당 현재 주소 매칭 2건(부분 UNIQUE) (10.836584ms)
+  ✔ 시군구 단계 지역으로 주소 매칭(트리거) (2.054ms)
+✔ DB 제약조건이 잘못된 입력을 거절한다 (41.450875ms)
+▶ 비교 가능 상태 4가지
+  ✔ 주소 매칭 → 미수집 → 0건 → 비교 가능 순으로 상태가 바뀐다 (23.479042ms)
+  ✔ 전용면적이 미확인인 주택형은 비교 불가로 남고 결과에서 사라지지 않는다 (6.656167ms)
+✔ 비교 가능 상태 4가지 (30.250542ms)
+✔ raw/Encoding 키를 한 번만 인코딩하고 + 문자를 보존한다 (0.80225ms)
+✔ 공식 호스트 외에는 인증키를 보내지 않는다 (0.493709ms)
+✔ 로그·원본 증빙에서 raw/Encoding 인증키를 가린다 (0.094ms)
+✔ 만원 금액은 정밀도 손실 없이 원 단위로 바꾸고 누락과 0을 구분한다 (0.170417ms)
+✔ 공급면적과 주택형 숫자를 확인된 전용면적으로 바꾸지 않는다 (0.131583ms)
+✔ 청약홈 필터 페이지는 전체 totalCount 대신 matchCount로 수집한다 (0.683ms)
+✔ 실거래 XML 단일 항목과 코드 앞자리 0을 보존한다 (2.021167ms)
+✔ XML 정상 0건과 HTTP 200 인증 오류를 구분한다 (0.719583ms)
+✔ 법정동 JSON의 header 결과코드와 지역코드 문자열을 확인한다 (0.226459ms)
+✔ 페이지를 모두 수집하고 실제 동일 조건 복수 거래를 제거하지 않는다 (0.257291ms)
+✔ 빈 페이지·페이지 상한·수집 중 건수 변경은 전체 수집으로 처리하지 않는다 (0.228875ms)
+✔ HTTP 인증 오류는 재시도하지 않고 키가 든 응답은 오류에 포함하지 않는다 (22.280333ms)
+✔ 일시적인 HTTP 오류는 한 번 재시도하고 정상 응답의 인증키를 제거한다 (403.14125ms)
+✔ 키가 없으면 외부 요청을 보내지 않는다 (0.473166ms)
+ℹ tests 37
+ℹ suites 4
+ℹ pass 37
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 912.343958
+</pre></section>
+<section id="K"><h2><span>K</span>구현 중 발견한 문제와 해결</h2><table class="small"><thead><tr><th>날짜</th><th>문제</th><th>원인</th><th>해결</th><th>검증</th></tr></thead><tbody><tr><td>2026-11-23</td><td>실제 공고 2,804건 적재가 <code>22001 value too long</code> 오류로 전체 롤백</td><td>우편번호가 구 6자리(예: 010068)·신 5자리로 섞여 있는데 <code>varchar(5)</code>로 설계</td><td><code>supply_zip varchar(7)</code>로 변경. 실패한 실행은 <code>ingestion_run.status='failed'</code>로 남고 업무 행은 0건 유지(원자성 확인)</td><td>재적재 2,804/2,804 성공</td></tr><tr><td>2026-11-23</td><td>주소 매칭 기록이 없는 주택형이 <code>comparable</code>로 판정</td><td><code>address_status = 'matched'</code>가 NULL과 비교되면 NULL → <code>NOT identifiable</code>도 NULL → CASE의 첫 분기를 건너뜀(3값 논리)</td><td><code>IS NOT DISTINCT FROM 'matched'</code>로 항상 true/false가 되게 수정</td><td>통합 테스트 "주소 매칭 → 미수집 → 0건 → 비교 가능" 통과</td></tr><tr><td>2026-11-23</td><td>비교 기준일을 오늘로 두면 2020~2026년 과거 공고는 공고 당시 거래와 비교되지 않음</td><td>3개 구 공고 18건이 2020-05~2026-07에 분포</td><td><code>unit_comparison(NULL)</code>이면 각 공고의 모집공고일을 기준일로 사용하도록 변경, 거래 수집 범위를 2019-05~2026-11로 확대</td><td>Q1 결과의 <code>as_of_date</code> 열</td></tr><tr><td>2026-11-23</td><td>실거래 4행이 <code>법정동 미적재: 1162010700</code>으로 거절</td><td>현재 법정동코드 API 목록에 없는 코드(폐지·변경 추정, 미확인)</td><td>업무 테이블에는 넣지 않고 <code>source_record</code>에 원본 보존, <code>ingestion_run.rejected_count=4</code></td><td>검증 로그 0-2</td></tr><tr><td>2026-11-23</td><td><code>ETC_HSHLDCO</code>(기타 세대수)를 특별공급 세부유형으로 볼지 불확실</td><td>명세만으로는 판단 불가</td><td>실데이터로 검증: special_etc를 포함하면 특별공급 합계 불일치 2/4,299, 제외하면 156/4,299 → 특별공급 세부유형으로 확정</td><td>검증 로그 C1</td></tr><tr><td>2026-11-23</td><td>특별공급 합계 ≠ 세부유형 합(2건, 서울양원 S1BL 행복주택)</td><td>행복주택은 세부유형 필드 구성이 다른 것으로 추정(미확인)</td><td>원천 합계를 <code>reported_special_households</code>에 원문 보존, 집계에는 말단 유형만 사용</td><td>검증 로그 C1-b</td></tr><tr><td>2026-11-23</td><td>주택형 세대수 합 ≠ 공고 총 공급세대수(33/762)</td><td>차이 상위 공고가 모두 "본청약" — 사전청약 당첨 물량이 총계에만 포함된 것으로 추정(원 공고문 확인 필요)</td><td>공고 총계와 주택형 합을 별도 값으로 두고 서로 더하지 않음</td><td>검증 로그 C2, C2-b</td></tr><tr><td>2026-11-23</td><td><code>동작 보라매역 프리센트</code> 4개 주택형이 전용면적 미확인</td><td>공급/전용 비율 1.634가 추정 규칙 상한(1.6)을 넘음</td><td>규칙을 완화하지 않고 원 공고문으로 수동 확인 대상에 등록</td><td>Q1-b, C3</td></tr><tr><td>2026-11-23</td><td>속성(단지·동·층·면적·계약일·금액·지번)이 모두 같은 거래 876건</td><td>원천에 거래 ID가 없음</td><td><code>occurrence_no</code>로 별개 거래로 보존. 재수집 시 동일 결과 확인(신규 0, 동일 1,158)</td><td>검증 로그 C5, 재수집 실행 run 1038~1050</td></tr><tr><td>2026-11-23</td><td>전용면적 확인 0건(추정만 존재)</td><td>원 공고문 대조를 아직 하지 않음</td><td>3개 구 공고 18건의 청약홈 공고 상세 페이지와 대조. 페이지에 "주택형=주거전용면적(type 포함)" 명시. 132개 중 131개 주택형의 주택형·공급면적·일반/특별 세대수·분양가 5개 항목이 API 적재값과 <b>불일치 0건</b> → <code>verified</code>로 변경(근거 문자열 저장). 1건(2024000586 공공분양)은 상세 페이지가 없어 <code>inferred</code> 유지</td><td><code>evidence/area-verification-3districts.csv</code>, <code>seed/area-verification-20261123.sql</code></td></tr><tr><td>2026-11-23</td><td>전용면적 추정 규칙의 정확도</td><td>규칙(주택형 숫자부 + 공급/전용 비율 1.0~1.6)의 근거 부족</td><td>확인된 131개로 측정: 규칙이 추정한 127개는 값 100% 일치(오탐 0), 4개는 비율 1.634로 상한에 걸려 미확인 처리(미탐 4) → 규칙은 보수적. 상한 조정은 하지 않고 한계로 기록</td><td>위 CSV의 supply_ratio 열</td></tr><tr><td>2026-11-23</td><td>공고 총 공급세대수 ≠ 주택형 세대수 합(33건) 원인</td><td>추정: 사전청약 물량</td><td>33건 중 32건이 "본청약", 1건 "후속사업". 청약홈 페이지에서도 교산 푸르지오 더 퍼스트(본청약)는 공급규모 1,115세대 vs 공급대상 합 249세대 → <b>원천 자체의 차이</b>이며 적재 오류가 아님. 페이지에 이유 표기는 없음(사전청약 물량은 여전히 추정). <code>total_households</code>를 "단지 공급규모"로 정의하고 이번 모집 세대수 집계에는 주택형 합을 사용</td><td>검증 로그 C2-b</td></tr><tr><td>2026-11-23</td><td>거절된 거래 4건의 법정동 1162010700</td><td>국토부 응답이 관악구(11620) + 사당동(10700)으로 표기. 행안부 법정동에는 관악구 사당동이 없고(INFO-3), 사당동은 동작구(1159010700). 같은 단지의 도로명(관악로30길)은 도로명주소 API상 관악구 봉천동</td><td><b>원천 데이터 오류</b>로 판단. 어느 법정동인지 단정할 수 없으므로 자동 보정하지 않고 거절 상태 유지(원본은 source_record 보존)</td><td>source_record payload, 법정동 API 응답</td></tr></tbody></table></section>
+<section id="L"><h2><span>L</span>재현 방법</h2><table class="small"><tbody>
+    <tr><th style="width:22%">환경</th><td>PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit, Node.js 24, Next.js 16.4, pg 8</td></tr>
+    <tr><th>인증키</th><td>저장소 루트의 <code>.env</code> 파일에 공공데이터포털 인증키(<code>DATA_GO_KR_SERVICE_KEY</code>)와 도로명주소 API 승인키(<code>JUSO_CONFIRM_KEY</code>, 선택)를 넣는다. 이 파일은 Git과 제출물에서 제외했다.</td></tr>
+    </tbody></table>
+    <pre class="code"># 0) 설치
+brew install postgresql@17 &amp;&amp; brew services start postgresql@17
+createdb cheongyak &amp;&amp; createdb cheongyak_test
+npm ci
+
+# 1) 스키마
+npm run db:migrate                       # 001~007 순서대로, 파일마다 트랜잭션
+
+# 2) 적재 (외부 API 호출, 실행마다 ingestion_run 기록)
+npm run ingest -- regions --sido=서울특별시
+npm run ingest -- announcements
+npm run ingest -- units --from=2025-01-01 --address=서울
+npm run ingest -- trades --sgg=11620,11590,11545 --from=201905 --to=202611
+npm run ingest -- address                # 법정동 명칭으로 매칭, 실패하면 도로명주소 API
+psql cheongyak -f database-project/database/seed/area-verification-20261123.sql   # 공고 대조 결과 반영
+npm run db:seed                          # 경량 범위 회원·관심 목록 시드
+
+# 3) 재수집 검증: 같은 명령을 다시 실행하면 새 행이 생기지 않는다
+npm run ingest -- announcements
+npm run ingest -- trades --sgg=11620,11590,11545 --from=202608 --to=202611
+
+# 4) 검증
+npm test                                 # 37개 (테스트 DB를 매번 새로 생성)
+npm run db:verify -- 2026-11-23          # 검증 질의 실행, 결과는 02_midterm/logs/
+psql cheongyak -f database-project/database/queries/integrity-failures.sql
+psql cheongyak -f database-project/database/queries/explain-compare.sql
+
+# 5) 화면
+npm run web                              # http://localhost:3100</pre>
+    <p class="small">공고와 실거래 자료는 원천에서 나중에 정정되거나 추가될 수 있어 수집 시점에 따라 건수가 달라질 수 있다. 보고서의 수치는 2026년 11월 23일 적재 기준이다.</p></section>
+<section id="M"><h2><span>M</span>화면 캡처</h2><figure class="shot"><img src="../screenshots/01-home.png" alt=""><figcaption>M-1. 공고 목록 화면</figcaption></figure><figure class="shot"><img src="../screenshots/02-detail-dongjak.png" alt=""><figcaption>M-2. 공고 상세 화면 (비교 가능한 주택형)</figcaption></figure><figure class="shot"><img src="../screenshots/03-detail-sinlim-juso.png" alt=""><figcaption>M-3. 공고 상세 화면 (도로명주소 API로 법정동을 확인한 신림스카이아파트)</figcaption></figure><figure class="shot"><img src="../screenshots/04-detail-no-trades.png" alt=""><figcaption>M-4. 공고 상세 화면 (조건에 맞는 거래가 없는 주택형)</figcaption></figure><figure class="shot"><img src="../screenshots/05-data-basis.png" alt=""><figcaption>M-5. 데이터 근거 화면</figcaption></figure><figure class="shot"><img src="../screenshots/06-share-card.png" alt=""><figcaption>M-6. 링크 공유용 이미지</figcaption></figure></section></body></html>

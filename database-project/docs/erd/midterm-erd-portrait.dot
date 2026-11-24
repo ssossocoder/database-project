@@ -1,0 +1,109 @@
+// 청약 의사결정 노트 · ERD v2 (2차 중간보고서, 2026-11-23)
+// dot -Tsvg midterm-erd.dot -o midterm-erd.svg
+// 실선 테두리 = 구현·적재 완료(핵심), 회색 = 경량(스키마+시드), 점선 = 확장(3차)
+// 관계 끝: ┤ 정확히 1, o┤ 0 또는 1, <ʘ 0..N(자식이 없어도 됨), <| 1..N
+digraph erd {
+  graph [rankdir=TB, bgcolor="white", pad="0.3", nodesep="0.25", ranksep="0.55", splines=spline, fontname="Noto Sans KR", fontsize=15,
+         labelloc=t, label=<<B>청약 의사결정 노트 ERD</B> <FONT POINT-SIZE="11" COLOR="#555555">(2차 중간 보고서 기준)</FONT>>];
+  node [shape=plain, fontname="Noto Sans KR", fontsize=10];
+  edge [fontname="Noto Sans KR", fontsize=8.5, color="#222222", arrowsize=0.75, dir=both];
+
+  // ── 핵심 ──
+  ingestion_run [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>ingestion_run</B> · 수집 실행</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = API 수집 실행 1회</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id</TD></TR>
+    <TR><TD ALIGN="LEFT">scope_key · status · expected/fetched/rejected</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#000000">CK 성공 ⇒ expected = fetched</FONT></TD></TR></TABLE>>];
+  source_record [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>source_record</B> · 원본 관측</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 실행 1회의 응답 항목 1개</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id</TD></TR><TR><TD ALIGN="LEFT">FK ingestion_run_id</TD></TR>
+    <TR><TD ALIGN="LEFT">UK (run, page_no, row_no)</TD></TR>
+    <TR><TD ALIGN="LEFT">external_key · payload(jsonb) · hash</TD></TR></TABLE>>];
+  announcement [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>announcement</B> · 공고</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 청약홈 APT 일반 공고 1건</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id</TD></TR>
+    <TR><TD ALIGN="LEFT"><B>UK (source, house_manage_no, notice_no)</B></TD></TR>
+    <TR><TD ALIGN="LEFT">FK last_source_record_id</TD></TR>
+    <TR><TD ALIGN="LEFT">일정(DATE) · 주소 원문 · content_hash</TD></TR></TABLE>>];
+  unit_type [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>unit_type</B> · 주택형</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 공고 안의 모델 1개</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id</TD></TR><TR><TD ALIGN="LEFT">FK announcement_id (RESTRICT)</TD></TR>
+    <TR><TD ALIGN="LEFT"><B>UK (announcement_id, model_no)</B></TD></TR>
+    <TR><TD ALIGN="LEFT">supply/exclusive_area · max_price_won(BIGINT)</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#000000">CK 면적 상태 ⇔ 값, 전용 ≤ 공급</FONT></TD></TR></TABLE>>];
+  allocation [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>allocation</B> · 공급유형</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 주택형의 말단 공급유형 1개</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT"><B>PK (unit_type_id, supply_category)</B></TD></TR>
+    <TR><TD ALIGN="LEFT">FK unit_type_id (CASCADE)</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#000000">CK 유형 목록(합계 행 금지)</FONT></TD></TR></TABLE>>];
+  address_match [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>address_match</B> · 주소 매칭</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 공고 주소의 매칭 시도 1회</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id</TD></TR><TR><TD ALIGN="LEFT">FK announcement_id</TD></TR>
+    <TR><TD ALIGN="LEFT">FK region_code (NULL = 매칭 실패)</TD></TR>
+    <TR><TD ALIGN="LEFT"><B>부분 UK (announcement_id) WHERE is_current</B></TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#000000">CK matched ⇔ region 존재 · 트리거 읍면동</FONT></TD></TR></TABLE>>];
+  region [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>region</B> · 법정동</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 법정동 코드 체계의 지역 1개</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT"><B>PK region_code CHAR(10)</B></TD></TR>
+    <TR><TD ALIGN="LEFT">FK parent_code → region (자기참조)</TD></TR>
+    <TR><TD ALIGN="LEFT">level 1~4 · sgg_code(생성 컬럼)</TD></TR></TABLE>>];
+  apartment_trade [label=<<TABLE BORDER="1.5" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#000000">
+    <TR><TD BGCOLOR="#EEEEEE" ALIGN="LEFT"><B>apartment_trade</B> · 실거래</TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 국토부 실거래 1건(공고와 독립)</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id</TD></TR>
+    <TR><TD ALIGN="LEFT"><B>UK (trade_fingerprint, occurrence_no)</B></TD></TR>
+    <TR><TD ALIGN="LEFT">FK region_code · first/last_seen_run_id</TD></TR>
+    <TR><TD ALIGN="LEFT">deal_date · price_won · cancellation_status</TD></TR>
+    <TR><TD ALIGN="LEFT">is_present_in_latest</TD></TR></TABLE>>];
+
+  // ── 경량 ──
+  app_user [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#888888">
+    <TR><TD BGCOLOR="#F7F7F7" ALIGN="LEFT"><B>app_user</B> · 회원 <FONT COLOR="#555555">[경량]</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id · UK login_id</TD></TR></TABLE>>];
+  watchlist [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#888888">
+    <TR><TD BGCOLOR="#F7F7F7" ALIGN="LEFT"><B>watchlist</B> · 관심 공고 <FONT COLOR="#555555">[경량]</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT"><FONT COLOR="#555555">한 행 = 회원이 저장한 공고 1건</FONT></TD></TR>
+    <TR><TD ALIGN="LEFT">PK id · UK (app_user_id, announcement_id)</TD></TR></TABLE>>];
+
+  // ── 확장(3차) ──
+  node [fontcolor="#555555"];
+  user_note [label=<<TABLE BORDER="1" STYLE="dashed" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#888888"><TR><TD ALIGN="LEFT"><B>user_note</B> · 판단 노트 [확장]</TD></TR></TABLE>>];
+  comparison_set [label=<<TABLE BORDER="1" STYLE="dashed" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#888888"><TR><TD ALIGN="LEFT"><B>comparison_set</B> · 비교 저장 [확장]</TD></TR><TR><TD ALIGN="LEFT">기준일·조건·당시 분양가</TD></TR></TABLE>>];
+  comparison_trade [label=<<TABLE BORDER="1" STYLE="dashed" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#888888"><TR><TD ALIGN="LEFT"><B>comparison_trade</B> [확장]</TD></TR><TR><TD ALIGN="LEFT">PK (set, trade) · 당시 가격 스냅샷</TD></TR></TABLE>>];
+  competition_snapshot [label=<<TABLE BORDER="1" STYLE="dashed" CELLBORDER="0" CELLSPACING="0" CELLPADDING="4" COLOR="#888888"><TR><TD ALIGN="LEFT"><B>competition / winning_score</B> [확장]</TD></TR><TR><TD ALIGN="LEFT">경쟁률·가점 관측 이력</TD></TR></TABLE>>];
+  node [fontcolor="black"];
+
+  // 관계: arrowtail = 부모 쪽, arrowhead = 자식 쪽
+  ingestion_run -> source_record [arrowtail=tee, arrowhead=crowodot, label="1 : 0..N"];
+  announcement -> unit_type [arrowtail=tee, arrowhead=crowodot, label="1 : 0..N"];
+  unit_type -> allocation [arrowtail=tee, arrowhead=crowodot, label="1 : 0..N"];
+  announcement -> address_match [arrowtail=tee, arrowhead=crowodot, label="1 : 0..N (현재 ≤1)"];
+  region -> address_match [arrowtail=teeodot, arrowhead=crowodot, label="0..1 : 0..N"];
+  region -> region [arrowtail=teeodot, arrowhead=crowodot, label="상위 0..1"];
+  region -> apartment_trade [arrowtail=tee, arrowhead=crowodot, label="1 : 0..N"];
+  app_user -> watchlist [arrowtail=tee, arrowhead=crowodot, color="#888888"];
+  announcement -> watchlist [arrowtail=tee, arrowhead=crowodot, color="#888888"];
+  // 출처 추적(점선): 업무 행 → 최신 원본 관측
+  edge [style=dotted, color="#888888", fontcolor="#888888", label=""];
+  source_record -> announcement [arrowtail=tee, arrowhead=crowodot, xlabel="최신 원본"];
+  source_record -> unit_type [arrowtail=tee, arrowhead=crowodot];
+  source_record -> apartment_trade [arrowtail=tee, arrowhead=crowodot];
+  ingestion_run -> apartment_trade [arrowtail=tee, arrowhead=crowodot, xlabel="최초/최근 관측 실행"];
+  // 확장
+  edge [style=dashed, color="#AAAAAA", fontcolor="#888888"];
+  watchlist -> user_note [arrowtail=tee, arrowhead=crowodot];
+  unit_type -> comparison_set [arrowtail=tee, arrowhead=crowodot];
+  comparison_set -> comparison_trade [arrowtail=tee, arrowhead=crow];
+  apartment_trade -> comparison_trade [arrowtail=tee, arrowhead=crowodot];
+  unit_type -> competition_snapshot [arrowtail=tee, arrowhead=crowodot];
+
+  { rank=same; ingestion_run; region; app_user; }
+  { rank=same; source_record; announcement; }
+}

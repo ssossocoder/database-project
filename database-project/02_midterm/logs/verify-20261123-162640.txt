@@ -1,0 +1,413 @@
+# 실행 시각: 2026-11-23 16:26:40 KST / 기준일: 2026-11-23
+PostgreSQL 17.12 (Homebrew) on aarch64-apple-darwin27.2.0, compiled by Apple clang version 21.0.0 (clang-2100.4.1.1), 64-bit
+Null display is "∅".
+== 0-1. 테이블별 행 수 ==
+SELECT 'region' AS tbl, count(*) FROM region UNION ALL
+SELECT 'announcement', count(*) FROM announcement UNION ALL
+SELECT 'unit_type', count(*) FROM unit_type UNION ALL
+SELECT 'allocation', count(*) FROM allocation UNION ALL
+SELECT 'address_match(current)', count(*) FROM address_match WHERE is_current UNION ALL
+SELECT 'apartment_trade', count(*) FROM apartment_trade UNION ALL
+SELECT 'ingestion_run', count(*) FROM ingestion_run UNION ALL
+SELECT 'source_record', count(*) FROM source_record;
+          tbl           | count 
+------------------------+-------
+ region                 |   493
+ ingestion_run          |  1050
+ address_match(current) |  2804
+ announcement           |  2804
+ unit_type              |  4299
+ allocation             | 42990
+ apartment_trade        | 38844
+ source_record          | 50406
+(8 rows)
+
+== 0-2. 수집 실행 결과(서비스·상태별) ==
+SELECT service, status, count(*) AS runs, sum(fetched_count) AS rows_fetched, sum(rejected_count) AS rows_rejected
+FROM ingestion_run GROUP BY service, status ORDER BY service, status;
+        service         |  status   | runs | rows_fetched | rows_rejected 
+------------------------+-----------+------+--------------+---------------
+ applyhome_announcement | succeeded |    2 |         5608 |             0
+ applyhome_unit_type    | succeeded |  762 |         4299 |             0
+ mois_region            | succeeded |    1 |          493 |             0
+ molit_trade            | succeeded |  285 |        40006 |             4
+(4 rows)
+
+== 0-3. 거래 수집 범위 요약(시군구별): 성공한 계약월 수·기간·실패 실행 ==
+WITH latest AS (
+  SELECT DISTINCT ON (scope_key) split_part(scope_key, ':', 2) AS sgg, split_part(scope_key, ':', 3) AS deal_ym, fetched_count
+  FROM ingestion_run WHERE service = 'molit_trade' AND status = 'succeeded'
+  ORDER BY scope_key, finished_at DESC, id DESC)
+SELECT l.sgg, count(*) AS months_ok, min(deal_ym) AS first_ym, max(deal_ym) AS last_ym,
+       sum(fetched_count) AS rows_in_latest, min(fetched_count) AS min_month, max(fetched_count) AS max_month,
+       (SELECT count(*) FROM ingestion_run r WHERE r.service = 'molit_trade' AND r.status = 'failed' AND split_part(r.scope_key, ':', 2) = l.sgg) AS failed_runs
+FROM latest l GROUP BY l.sgg ORDER BY l.sgg;
+  sgg  | months_ok | first_ym | last_ym | rows_in_latest | min_month | max_month | failed_runs 
+-------+-----------+----------+---------+----------------+-----------+-----------+-------------
+ 11545 |        91 | 201905   | 202611  |           7835 |        10 |       262 |           0
+ 11590 |        91 | 201905   | 202611  |          17375 |        14 |       663 |           0
+ 11620 |        91 | 201905   | 202611  |          13638 |        14 |       538 |           0
+(3 rows)
+
+== Q1-a. 비교 상태 분포 ==
+SELECT comparison_status, count(*) AS unit_types
+FROM unit_comparison() GROUP BY 1 ORDER BY 1;
+ comparison_status | unit_types 
+-------------------+------------
+ comparable        |        119
+ no_trades         |         13
+ not_collected     |       1094
+ not_comparable    |       3073
+(4 rows)
+
+== Q1-b. 비교가 확인된 주택형(지원 지역) ==
+SELECT c.as_of_date, a.name, u.house_type, r.name AS dong, c.area_basis, c.area_min_m2, c.area_max_m2,
+       c.comparison_status, c.trade_count,
+       round(c.median_price_won / 1e8, 2) AS median_eok, round(u.max_price_won / 1e8, 2) AS max_price_eok
+FROM unit_comparison() c
+JOIN unit_type u ON u.id = c.unit_type_id
+JOIN announcement a ON a.id = c.announcement_id
+LEFT JOIN region r ON r.region_code = c.region_code
+WHERE left(c.region_code, 5) IN (SELECT DISTINCT sgg_code FROM apartment_trade)   -- 거래를 수집한 비교 지원 지역
+ORDER BY c.as_of_date DESC, a.name, u.model_no;
+ as_of_date |               name                | house_type |   dong   | area_basis | area_min_m2 | area_max_m2 | comparison_status | trade_count | median_eok | max_price_eok 
+------------+-----------------------------------+------------+----------+------------+-------------+-------------+-------------------+-------------+------------+---------------
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 046.9245   | 상도동   | verified   |     44.5783 |     49.2707 | comparable        |           1 |       6.95 |         12.77
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 051.9425   | 상도동   | verified   |     49.3454 |     54.5396 | no_trades         |           0 |          ∅ |         13.82
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 053.9145   | 상도동   | verified   |     51.2188 |     56.6102 | comparable        |           1 |       5.70 |         14.88
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 056.2527A  | 상도동   | verified   |     53.4401 |     59.0653 | comparable        |          17 |       7.65 |         15.89
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 056.7074B  | 상도동   | verified   |     53.8720 |     59.5428 | comparable        |          17 |       7.65 |         15.65
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 058.6784A  | 상도동   | verified   |     55.7445 |     61.6123 | comparable        |         126 |      13.40 |         16.47
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 058.5476B  | 상도동   | verified   |     55.6202 |     61.4750 | comparable        |         123 |      13.55 |         16.42
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 058.8959C  | 상도동   | verified   |     55.9511 |     61.8407 | comparable        |         126 |      13.40 |         16.13
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 059.7098   | 상도동   | verified   |     56.7243 |     62.6953 | comparable        |         127 |      13.40 |         16.71
+ 2026-07-02 | 동작 센트럴 동문 디 이스트        | 062.6550   | 상도동   | verified   |     59.5223 |     65.7878 | comparable        |         113 |      13.95 |         17.07
+ 2026-06-19 | 드파인 아르티아                   | 059.8902A  | 노량진동 | verified   |     56.8957 |     62.8847 | comparable        |          57 |      13.60 |         22.40
+ 2026-06-19 | 드파인 아르티아                   | 059.9055B  | 노량진동 | verified   |     56.9102 |     62.9008 | comparable        |          57 |      13.60 |         22.62
+ 2026-06-19 | 드파인 아르티아                   | 074.9117A  | 노량진동 | verified   |     71.1661 |     78.6573 | comparable        |           2 |       8.30 |         24.90
+ 2026-06-19 | 드파인 아르티아                   | 084.8554A  | 노량진동 | verified   |     80.6126 |     89.0982 | comparable        |          86 |      14.49 |         26.30
+ 2026-06-19 | 드파인 아르티아                   | 084.0000B  | 노량진동 | verified   |     79.8000 |     88.2000 | comparable        |          86 |      14.49 |         27.60
+ 2026-06-19 | 드파인 아르티아                   | 084.0000C  | 노량진동 | verified   |     79.8000 |     88.2000 | comparable        |          86 |      14.49 |         27.32
+ 2026-06-19 | 드파인 아르티아                   | 109.8652A  | 노량진동 | verified   |    104.3719 |    115.3585 | comparable        |          35 |      14.94 |         30.60
+ 2026-05-15 | 써밋 더힐                         | 039.3700A  | 흑석동   | verified   |     37.4015 |     41.3385 | no_trades         |           0 |          ∅ |         12.25
+ 2026-05-15 | 써밋 더힐                         | 039.9000C  | 흑석동   | verified   |     37.9050 |     41.8950 | no_trades         |           0 |          ∅ |         12.19
+ 2026-05-15 | 써밋 더힐                         | 049.8300A  | 흑석동   | verified   |     47.3385 |     52.3215 | no_trades         |           0 |          ∅ |         16.48
+ 2026-05-15 | 써밋 더힐                         | 049.7000B  | 흑석동   | verified   |     47.2150 |     52.1850 | no_trades         |           0 |          ∅ |         16.75
+ 2026-05-15 | 써밋 더힐                         | 059.8700A  | 흑석동   | verified   |     56.8765 |     62.8635 | comparable        |          67 |      16.95 |         22.22
+ 2026-05-15 | 써밋 더힐                         | 059.8800B  | 흑석동   | verified   |     56.8860 |     62.8740 | comparable        |          67 |      16.95 |         20.92
+ 2026-05-15 | 써밋 더힐                         | 059.9200C  | 흑석동   | verified   |     56.9240 |     62.9160 | comparable        |          67 |      16.95 |         22.29
+ 2026-05-15 | 써밋 더힐                         | 059.8800D  | 흑석동   | verified   |     56.8860 |     62.8740 | comparable        |          67 |      16.95 |         21.96
+ 2026-05-15 | 써밋 더힐                         | 059.9700E  | 흑석동   | verified   |     56.9715 |     62.9685 | comparable        |          67 |      16.95 |         22.47
+ 2026-05-15 | 써밋 더힐                         | 059.9700F  | 흑석동   | verified   |     56.9715 |     62.9685 | comparable        |          67 |      16.95 |         21.00
+ 2026-05-15 | 써밋 더힐                         | 084.9000A  | 흑석동   | verified   |     80.6550 |     89.1450 | comparable        |         149 |      20.80 |         29.59
+ 2026-05-15 | 써밋 더힐                         | 084.7800C  | 흑석동   | verified   |     80.5410 |     89.0190 | comparable        |         149 |      20.80 |         29.78
+ 2026-05-13 | 아크로 리버스카이                 | 036.9596   | 대방동   | verified   |     35.1116 |     38.8076 | no_trades         |           0 |          ∅ |         11.64
+ 2026-05-13 | 아크로 리버스카이                 | 044.7166   | 대방동   | verified   |     42.4808 |     46.9524 | no_trades         |           0 |          ∅ |         13.88
+ 2026-05-13 | 아크로 리버스카이                 | 051.8088A  | 대방동   | verified   |     49.2184 |     54.3992 | comparable        |          22 |       9.50 |         16.96
+ 2026-05-13 | 아크로 리버스카이                 | 051.7802B  | 대방동   | verified   |     49.1912 |     54.3692 | comparable        |          22 |       9.50 |         17.01
+ 2026-05-13 | 아크로 리버스카이                 | 051.7611C  | 대방동   | verified   |     49.1730 |     54.3492 | comparable        |          22 |       9.50 |         17.11
+ 2026-05-13 | 아크로 리버스카이                 | 059.9912A  | 대방동   | verified   |     56.9916 |     62.9908 | comparable        |         101 |      11.00 |         21.79
+ 2026-05-13 | 아크로 리버스카이                 | 059.9866B  | 대방동   | verified   |     56.9873 |     62.9859 | comparable        |         101 |      11.00 |         21.53
+ 2026-05-13 | 아크로 리버스카이                 | 084.9549A  | 대방동   | verified   |     80.7072 |     89.2026 | comparable        |         148 |      13.98 |         27.46
+ 2026-05-13 | 아크로 리버스카이                 | 084.9645B  | 대방동   | verified   |     80.7163 |     89.2127 | comparable        |         148 |      13.98 |         27.65
+ 2026-05-13 | 아크로 리버스카이                 | 084.9145C  | 대방동   | verified   |     80.6688 |     89.1602 | comparable        |         148 |      13.98 |         27.12
+ 2026-05-13 | 아크로 리버스카이                 | 084.9898T  | 대방동   | verified   |     80.7403 |     89.2393 | comparable        |         148 |      13.98 |         27.96
+ 2026-05-13 | 아크로 리버스카이                 | 140.8560P  | 대방동   | verified   |    133.8132 |    147.8988 | comparable        |          12 |      17.88 |         49.28
+ 2026-04-03 | 라클라체자이드파인                | 059.9116A  | 노량진동 | verified   |     56.9160 |     62.9072 | comparable        |          54 |      11.73 |         21.50
+ 2026-04-03 | 라클라체자이드파인                | 059.8054B  | 노량진동 | verified   |     56.8151 |     62.7957 | comparable        |          54 |      11.73 |         21.90
+ 2026-04-03 | 라클라체자이드파인                | 059.9537C  | 노량진동 | verified   |     56.9560 |     62.9514 | comparable        |          54 |      11.73 |         22.09
+ 2026-04-03 | 라클라체자이드파인                | 084.9634A  | 노량진동 | verified   |     80.7152 |     89.2116 | comparable        |          91 |      12.50 |         25.85
+ 2026-04-03 | 라클라체자이드파인                | 084.9995B  | 노량진동 | verified   |     80.7495 |     89.2495 | comparable        |          91 |      12.50 |         25.14
+ 2026-04-03 | 라클라체자이드파인                | 084.9712C  | 노량진동 | verified   |     80.7226 |     89.2198 | comparable        |          91 |      12.50 |         25.83
+ 2026-04-03 | 라클라체자이드파인                | 106.9502A  | 노량진동 | verified   |    101.6027 |    112.2977 | no_trades         |           0 |          ∅ |         30.13
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 044.7578A  | 사당동   | verified   |     42.5199 |     46.9957 | comparable        |          57 |       8.40 |         10.69
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 044.7578B  | 사당동   | verified   |     42.5199 |     46.9957 | comparable        |          57 |       8.40 |         11.28
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 049.5998A  | 사당동   | verified   |     47.1198 |     52.0798 | comparable        |          26 |       9.70 |         12.15
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 049.5998B  | 사당동   | verified   |     47.1198 |     52.0798 | comparable        |          26 |       9.70 |         13.01
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 049.0506C  | 사당동   | verified   |     46.5981 |     51.5031 | comparable        |          58 |       8.80 |         13.56
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 059.8988A  | 사당동   | verified   |     56.9039 |     62.8937 | comparable        |         273 |      10.15 |         17.43
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 059.4198B  | 사당동   | verified   |     56.4488 |     62.3908 | comparable        |         273 |      10.15 |         17.24
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 074.8268   | 사당동   | verified   |     71.0855 |     78.5681 | comparable        |           5 |       5.90 |         19.42
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.8178A  | 사당동   | verified   |     80.5769 |     89.0587 | comparable        |         417 |      12.90 |         22.45
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.8280B  | 사당동   | verified   |     80.5866 |     89.0694 | comparable        |         417 |      12.90 |         21.57
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.3466C  | 사당동   | verified   |     80.1293 |     88.5639 | comparable        |         417 |      12.90 |         21.33
+ 2025-10-02 | 힐스테이트 이수역센트럴           | 084.8937D  | 사당동   | verified   |     80.6490 |     89.1384 | comparable        |         417 |      12.90 |         22.79
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 045.9900   | 시흥동   | verified   |     43.6905 |     48.2895 | comparable        |           2 |       2.69 |          5.42
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 059.9600A  | 시흥동   | verified   |     56.9620 |     62.9580 | comparable        |         101 |       4.44 |          6.90
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 059.9600B  | 시흥동   | verified   |     56.9620 |     62.9580 | comparable        |         101 |       4.44 |          6.74
+ 2024-11-22 | 한신더휴 하이엔에듀포레           | 059.9000C  | 시흥동   | verified   |     56.9050 |     62.8950 | comparable        |         101 |       4.44 |          6.76
+ 2024-09-30 | 동작구수방사 공공분양주택(본청약) | 059.0000O  | 노량진동 | inferred   |     56.0500 |     61.9500 | comparable        |          47 |       8.45 |          9.53
+ 2024-06-14 | 동작 보라매역 프리센트            | 042.7600C  | 신대방동 | verified   |     40.6220 |     44.8980 | no_trades         |           0 |          ∅ |          6.74
+ 2024-06-14 | 동작 보라매역 프리센트            | 043.2117A  | 신대방동 | verified   |     41.0511 |     45.3723 | no_trades         |           0 |          ∅ |          6.85
+ 2024-06-14 | 동작 보라매역 프리센트            | 043.2117B  | 신대방동 | verified   |     41.0511 |     45.3723 | no_trades         |           0 |          ∅ |          6.89
+ 2024-06-14 | 동작 보라매역 프리센트            | 043.2117D  | 신대방동 | verified   |     41.0511 |     45.3723 | no_trades         |           0 |          ∅ |          6.87
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 058.9200A  | 봉천동   | verified   |     55.9740 |     61.8660 | comparable        |         216 |       7.00 |          8.79
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 058.9000B  | 봉천동   | verified   |     55.9550 |     61.8450 | comparable        |         216 |       7.00 |          9.01
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 059.9600A  | 봉천동   | verified   |     56.9620 |     62.9580 | comparable        |         218 |       7.00 |          8.86
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 059.9800B  | 봉천동   | verified   |     56.9810 |     62.9790 | comparable        |         218 |       7.00 |          9.06
+ 2023-09-15 | 힐스테이트 관악센트씨엘           | 059.9700C  | 봉천동   | verified   |     56.9715 |     62.9685 | comparable        |         218 |       7.00 |          9.01
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 059.8166A  | 상도동   | verified   |     56.8258 |     62.8074 | comparable        |          67 |       9.85 |         10.31
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 059.9425B  | 상도동   | verified   |     56.9454 |     62.9396 | comparable        |          67 |       9.85 |         10.25
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 074.9953A  | 상도동   | verified   |     71.2455 |     78.7451 | comparable        |           4 |      12.39 |         12.65
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 084.9198A  | 상도동   | verified   |     80.6738 |     89.1658 | comparable        |         122 |      11.77 |         13.94
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 084.6246B  | 상도동   | verified   |     80.3934 |     88.8558 | comparable        |         122 |      11.77 |         13.58
+ 2023-08-16 | 상도 푸르지오 클라베뉴            | 084.4744C  | 상도동   | verified   |     80.2507 |     88.6981 | comparable        |         122 |      11.77 |         13.60
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 051.9836   | 신림동   | verified   |     49.3844 |     54.5828 | comparable        |           3 |       5.50 |          6.59
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 059.9854   | 신림동   | verified   |     56.9861 |     62.9847 | comparable        |          24 |       5.40 |          7.52
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 074.9266B  | 신림동   | verified   |     71.1803 |     78.6729 | comparable        |           4 |       4.58 |          8.54
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 084.9843A  | 신림동   | verified   |     80.7351 |     89.2335 | comparable        |          36 |       6.65 |         10.30
+ 2023-06-22 | 서울대벤처타운역 푸르지오         | 084.9828B  | 신림동   | verified   |     80.7337 |     89.2319 | comparable        |          36 |       6.65 |         10.12
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.1669A  | 독산동   | verified   |     56.2086 |     62.1252 | comparable        |          71 |       6.69 |          8.76
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.1638B  | 독산동   | verified   |     56.2056 |     62.1220 | comparable        |          71 |       6.69 |          8.78
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.5063C  | 독산동   | verified   |     56.5310 |     62.4816 | comparable        |          71 |       6.69 |          8.80
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 059.8811D  | 독산동   | verified   |     56.8870 |     62.8752 | comparable        |          71 |       6.69 |          8.85
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 060.5723E  | 독산동   | verified   |     57.5437 |     63.6009 | comparable        |          71 |       6.69 |          8.84
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 061.7919F  | 독산동   | verified   |     58.7023 |     64.8815 | comparable        |          72 |       6.65 |          8.78
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.5534A  | 독산동   | verified   |     65.1257 |     71.9811 | comparable        |          11 |       5.25 |          7.47
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.5501B  | 독산동   | verified   |     65.1226 |     71.9776 | comparable        |          11 |       5.25 |          7.97
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.7601C  | 독산동   | verified   |     65.3221 |     72.1981 | comparable        |          11 |       5.25 |          7.88
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.7509D  | 독산동   | verified   |     65.3134 |     72.1884 | comparable        |          11 |       5.25 |          7.90
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.6006E  | 독산동   | verified   |     65.1706 |     72.0306 | comparable        |          11 |       5.25 |          7.74
+ 2022-06-16 | 신독산 솔리힐 뉴포레              | 068.7390F  | 독산동   | verified   |     65.3021 |     72.1760 | comparable        |          11 |       5.25 |          7.88
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 054.9200   | 봉천동   | verified   |     52.1740 |     57.6660 | comparable        |           5 |       6.40 |          6.36
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 059.7400A  | 봉천동   | verified   |     56.7530 |     62.7270 | comparable        |         221 |       8.47 |          7.40
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 059.7400B  | 봉천동   | verified   |     56.7530 |     62.7270 | comparable        |         221 |       8.47 |          7.29
+ 2022-03-24 | 서울대입구역 더하이브 센트럴      | 059.7400C  | 봉천동   | verified   |     56.7530 |     62.7270 | comparable        |         221 |       8.47 |          7.29
+ 2021-07-22 | 신림스카이아파트                  | 035.7100   | 신림동   | verified   |     33.9245 |     37.4955 | comparable        |          31 |       4.90 |          4.50
+ 2021-07-22 | 신림스카이아파트                  | 038.3400   | 신림동   | verified   |     36.4230 |     40.2570 | no_trades         |           0 |          ∅ |          4.50
+ 2021-07-22 | 신림스카이아파트                  | 045.8500   | 신림동   | verified   |     43.5575 |     48.1425 | comparable        |           8 |       3.53 |          5.30
+ 2021-07-22 | 신림스카이아파트                  | 049.5700   | 신림동   | verified   |     47.0915 |     52.0485 | comparable        |          14 |       5.93 |          4.80
+ 2021-07-22 | 신림스카이아파트                  | 050.4600   | 신림동   | verified   |     47.9370 |     52.9830 | comparable        |          13 |       5.95 |          5.70
+ 2021-07-22 | 신림스카이아파트                  | 053.5100   | 신림동   | verified   |     50.8345 |     56.1855 | comparable        |           6 |       4.73 |          5.60
+ 2021-07-22 | 신림스카이아파트                  | 055.3400   | 신림동   | verified   |     52.5730 |     58.1070 | comparable        |           8 |       4.45 |          5.99
+ 2021-07-22 | 신림스카이아파트                  | 056.4500   | 신림동   | verified   |     53.6275 |     59.2725 | comparable        |          56 |       5.70 |          5.99
+ 2021-07-22 | 신림스카이아파트                  | 056.4600   | 신림동   | verified   |     53.6370 |     59.2830 | comparable        |          56 |       5.70 |          5.99
+ 2021-07-22 | 신림스카이아파트                  | 056.5600   | 신림동   | verified   |     53.7320 |     59.3880 | comparable        |          56 |       5.70 |          5.99
+ 2021-03-30 | 관악 중앙하이츠 포레              | 046.6783   | 봉천동   | verified   |     44.3444 |     49.0122 | comparable        |          14 |       2.86 |          5.36
+ 2021-03-30 | 관악 중앙하이츠 포레              | 063.3633   | 봉천동   | verified   |     60.1951 |     66.5315 | comparable        |          10 |       5.78 |          6.77
+ 2020-05-22 | 상도역 롯데캐슬                   | 059.9818A  | 상도동   | verified   |     56.9827 |     62.9809 | comparable        |         157 |       8.28 |          9.74
+ 2020-05-22 | 상도역 롯데캐슬                   | 059.9851B  | 상도동   | verified   |     56.9858 |     62.9844 | comparable        |         157 |       8.28 |          9.87
+ 2020-05-22 | 상도역 롯데캐슬                   | 059.6984C  | 상도동   | verified   |     56.7135 |     62.6833 | comparable        |         157 |       8.28 |          9.98
+ 2020-05-22 | 상도역 롯데캐슬                   | 074.9587A  | 상도동   | verified   |     71.2108 |     78.7066 | comparable        |          18 |      10.75 |         11.58
+ 2020-05-22 | 상도역 롯데캐슬                   | 074.9853B  | 상도동   | verified   |     71.2360 |     78.7346 | comparable        |          18 |      10.75 |         11.72
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9952A  | 상도동   | verified   |     80.7454 |     89.2450 | comparable        |         472 |       9.20 |         12.73
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9833B  | 상도동   | verified   |     80.7341 |     89.2325 | comparable        |         472 |       9.20 |         12.89
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9807C  | 상도동   | verified   |     80.7317 |     89.2297 | comparable        |         472 |       9.20 |         12.96
+ 2020-05-22 | 상도역 롯데캐슬                   | 084.9650D  | 상도동   | verified   |     80.7168 |     89.2133 | comparable        |         472 |       9.20 |         12.74
+ 2020-05-22 | 상도역 롯데캐슬                   | 110.9878A  | 상도동   | verified   |    105.4384 |    116.5372 | comparable        |          56 |       8.90 |         15.96
+ 2020-05-22 | 상도역 롯데캐슬                   | 110.9996B  | 상도동   | verified   |    105.4496 |    116.5496 | comparable        |          56 |       8.90 |         16.13
+ 2020-05-08 | 흑석리버파크자이                  | 059.9800   | 흑석동   | verified   |     56.9810 |     62.9790 | comparable        |          56 |       6.83 |          7.02
+ 2020-05-08 | 흑석리버파크자이                  | 059.7600   | 흑석동   | verified   |     56.7720 |     62.7480 | comparable        |          55 |       6.70 |          6.99
+ 2020-05-08 | 흑석리버파크자이                  | 059.9300   | 흑석동   | verified   |     56.9335 |     62.9265 | comparable        |          55 |       6.70 |          6.84
+ 2020-05-08 | 흑석리버파크자이                  | 059.6400   | 흑석동   | verified   |     56.6580 |     62.6220 | comparable        |          55 |       6.70 |          6.69
+ 2020-05-08 | 흑석리버파크자이                  | 084.9400   | 흑석동   | verified   |     80.6930 |     89.1870 | comparable        |         192 |      11.98 |         10.05
+ 2020-05-08 | 흑석리버파크자이                  | 084.9900   | 흑석동   | verified   |     80.7405 |     89.2395 | comparable        |         192 |      11.98 |         10.06
+ 2020-05-08 | 흑석리버파크자이                  | 084.9600   | 흑석동   | verified   |     80.7120 |     89.2080 | comparable        |         192 |      11.98 |          9.93
+ 2020-05-08 | 흑석리버파크자이                  | 120.4300   | 흑석동   | verified   |    114.4085 |    126.4515 | comparable        |          40 |      14.35 |         12.28
+(132 rows)
+
+== Q1-c. 비교 불가·미수집 사유 ==
+SELECT status_reason, count(*) FROM unit_comparison()
+WHERE comparison_status IN ('not_comparable', 'not_collected') GROUP BY 1 ORDER BY 2 DESC;
+    status_reason     | count 
+----------------------+-------
+ 주소 매칭 unmatched  |  3020
+ 거래 미수집 13개월   |  1084
+ 전용면적 미확인      |    47
+ 거래 미수집 12개월   |    10
+ 전용면적·주소 미확인 |     4
+ 주소 매칭 ambiguous  |     2
+(6 rows)
+
+== Q2. 공고별 공급유형 집계(상위 5개 공고) ==
+WITH top AS (SELECT id FROM announcement ORDER BY total_households DESC NULLS LAST, id LIMIT 5)
+SELECT a.name,
+       CASE WHEN al.supply_category = 'general' THEN '일반' ELSE '특별' END AS supply_group,
+       al.supply_category, sum(al.household_count) AS households
+FROM top JOIN announcement a ON a.id = top.id
+JOIN unit_type u ON u.announcement_id = a.id
+JOIN allocation al ON al.unit_type_id = u.id
+GROUP BY ROLLUP (a.name, 2, al.supply_category)
+HAVING a.name IS NOT NULL
+ORDER BY a.name, supply_group NULLS LAST, al.supply_category NULLS LAST;
+          name          | supply_group |   supply_category   | households 
+------------------------+--------------+---------------------+------------
+ 올림픽파크 포레온      | 일반         | general             |       3695
+ 올림픽파크 포레온      | 일반         | ∅                   |       3695
+ 올림픽파크 포레온      | 특별         | special_etc         |          0
+ 올림픽파크 포레온      | 특별         | special_first_life  |        254
+ 올림픽파크 포레온      | 특별         | special_institution |        206
+ 올림픽파크 포레온      | 특별         | special_multichild  |         62
+ 올림픽파크 포레온      | 특별         | special_newborn     |          0
+ 올림픽파크 포레온      | 특별         | special_newlywed    |        507
+ 올림픽파크 포레온      | 특별         | special_old_parent  |         62
+ 올림픽파크 포레온      | 특별         | special_transfer    |          0
+ 올림픽파크 포레온      | 특별         | special_youth       |          0
+ 올림픽파크 포레온      | 특별         | ∅                   |       1091
+ 올림픽파크 포레온      | ∅            | ∅                   |       4786
+ 운정 아이파크 시티     | 일반         | general             |       1806
+ 운정 아이파크 시티     | 일반         | ∅                   |       1806
+ 운정 아이파크 시티     | 특별         | special_etc         |          3
+ 운정 아이파크 시티     | 특별         | special_first_life  |        218
+ 운정 아이파크 시티     | 특별         | special_institution |        243
+ 운정 아이파크 시티     | 특별         | special_multichild  |        324
+ 운정 아이파크 시티     | 특별         | special_newborn     |          0
+ 운정 아이파크 시티     | 특별         | special_newlywed    |        560
+ 운정 아이파크 시티     | 특별         | special_old_parent  |         96
+ 운정 아이파크 시티     | 특별         | special_transfer    |          0
+ 운정 아이파크 시티     | 특별         | special_youth       |          0
+ 운정 아이파크 시티     | 특별         | ∅                   |       1444
+ 운정 아이파크 시티     | ∅            | ∅                   |       3250
+ 올 뉴 챔피언스시티 1차 | 일반         | general             |       1736
+ 올 뉴 챔피언스시티 1차 | 일반         | ∅                   |       1736
+ 올 뉴 챔피언스시티 1차 | 특별         | special_etc         |          0
+ 올 뉴 챔피언스시티 1차 | 특별         | special_first_life  |        177
+ 올 뉴 챔피언스시티 1차 | 특별         | special_institution |        253
+ 올 뉴 챔피언스시티 1차 | 특별         | special_multichild  |        321
+ 올 뉴 챔피언스시티 1차 | 특별         | special_newborn     |        253
+ 올 뉴 챔피언스시티 1차 | 특별         | special_newlywed    |        380
+ 올 뉴 챔피언스시티 1차 | 특별         | special_old_parent  |         96
+ 올 뉴 챔피언스시티 1차 | 특별         | special_transfer    |          0
+ 올 뉴 챔피언스시티 1차 | 특별         | special_youth       |          0
+ 올 뉴 챔피언스시티 1차 | 특별         | ∅                   |       1480
+ 올 뉴 챔피언스시티 1차 | ∅            | ∅                   |       3216
+(39 rows)
+
+== Q3. 회원 demo_a가 관심 목록에 넣지 않은 공고(접수 종료일 :as_of 이후) ==
+SELECT a.id, a.name, a.receipt_begin, a.receipt_end
+FROM announcement a
+WHERE a.receipt_end >= '2026-11-23'::date
+  AND NOT EXISTS (SELECT 1 FROM watchlist w JOIN app_user m ON m.id = w.app_user_id
+                  WHERE m.login_id = 'demo_a' AND w.announcement_id = a.id)
+ORDER BY a.receipt_begin, a.id
+LIMIT 10;
+ id |                            name                            | receipt_begin | receipt_end 
+----+------------------------------------------------------------+---------------+-------------
+ 10 | 두산위브 트레지움 익산                                     | 2026-11-23    | 2026-11-25
+ 11 | 구미 파크원 데시앙                                         | 2026-11-23    | 2026-11-25
+ 12 | 호반써밋 초량                                              | 2026-11-23    | 2026-11-25
+ 13 | 더샵 트리센트(조합원 자격상실 세대분)                      | 2026-11-23    | 2026-11-25
+ 14 | 해링턴 플레이스 문래                                       | 2026-11-23    | 2026-11-26
+ 15 | 화정1지구 아르엘                                           | 2026-11-23    | 2026-11-25
+ 16 | 엘리프 논산 디에디션                                       | 2026-11-23    | 2026-11-25
+ 18 | 아르뮤제자이                                               | 2026-11-23    | 2026-11-25
+ 19 | 부천대장 하우스토리 디센트(부천대장지구 A2BL) 공공분양주택 | 2026-11-23    | 2026-11-25
+ 17 | 경희궁 에피트                                              | 2026-11-25    | 2026-11-30
+(10 rows)
+
+== Q4. 공고별 최신 원본 관측과 관측 횟수 ==
+SELECT DISTINCT ON (s.external_key)
+       s.external_key, s.observed_at, s.id AS latest_source_record_id,
+       count(*) OVER (PARTITION BY s.external_key) AS observations,
+       s.content_hash <> lag(s.content_hash) OVER (PARTITION BY s.external_key ORDER BY s.observed_at, s.id) AS changed_from_previous
+FROM source_record s
+WHERE s.external_key LIKE 'applyhome:%' AND s.external_key NOT LIKE 'applyhome:%:%:%'
+ORDER BY s.external_key, s.observed_at DESC, s.id DESC
+LIMIT 10;
+          external_key           |        observed_at         | latest_source_record_id | observations | changed_from_previous 
+---------------------------------+----------------------------+-------------------------+--------------+-----------------------
+ applyhome:2020000001:2020000001 | 2026-11-23 15:41:24.525+09 |                   49206 |            2 | f
+ applyhome:2020000004:2020000004 | 2026-11-23 15:41:24.581+09 |                   49248 |            2 | f
+ applyhome:2020000005:2020000005 | 2026-11-23 15:41:24.581+09 |                   49247 |            2 | f
+ applyhome:2020000007:2020000007 | 2026-11-23 15:41:24.581+09 |                   49246 |            2 | f
+ applyhome:2020000008:2020000008 | 2026-11-23 15:41:24.581+09 |                   49245 |            2 | f
+ applyhome:2020000009:2020000009 | 2026-11-23 15:41:24.525+09 |                   49244 |            2 | f
+ applyhome:2020000010:2020000010 | 2026-11-23 15:41:24.525+09 |                   49242 |            2 | f
+ applyhome:2020000014:2020000014 | 2026-11-23 15:41:24.525+09 |                   49243 |            2 | f
+ applyhome:2020000015:2020000015 | 2026-11-23 15:41:24.525+09 |                   49238 |            2 | f
+ applyhome:2020000028:2020000028 | 2026-11-23 15:41:24.525+09 |                   49232 |            2 | f
+(10 rows)
+
+== C1. 특별공급 세부유형 합 = 원천의 특별공급 합계? (special_etc 포함/제외 비교) ==
+SELECT count(*) AS unit_types_checked,
+       count(*) FILTER (WHERE leaf_sum <> u.reported_special_households) AS mismatched,
+       count(*) FILTER (WHERE leaf_sum - etc_sum <> u.reported_special_households) AS mismatched_if_etc_excluded
+FROM unit_type u
+CROSS JOIN LATERAL (SELECT coalesce(sum(household_count), 0) AS leaf_sum,
+                           coalesce(sum(household_count) FILTER (WHERE supply_category = 'special_etc'), 0) AS etc_sum
+                    FROM allocation WHERE unit_type_id = u.id AND supply_category <> 'general') s
+WHERE u.reported_special_households IS NOT NULL;
+ unit_types_checked | mismatched | mismatched_if_etc_excluded 
+--------------------+------------+----------------------------
+               4299 |          2 |                        156
+(1 row)
+
+== C1-b. 불일치 주택형 상세 ==
+SELECT a.name, u.house_type, u.reported_special_households,
+       (SELECT coalesce(sum(household_count), 0) FROM allocation WHERE unit_type_id = u.id AND supply_category <> 'general') AS leaf_sum
+FROM unit_type u JOIN announcement a ON a.id = u.announcement_id
+WHERE u.reported_special_households <> (SELECT coalesce(sum(household_count), 0) FROM allocation WHERE unit_type_id = u.id AND supply_category <> 'general');
+          name          | house_type | reported_special_households | leaf_sum 
+------------------------+------------+-----------------------------+----------
+ 서울양원 S1BL 행복주택 | 026.7500A  |                           1 |        0
+ 서울양원 S1BL 행복주택 | 044.5500A  |                           4 |        0
+(2 rows)
+
+== C2. 주택형 (일반 + 특별) 합 = 공고 총 공급세대수? ==
+SELECT count(*) AS announcements_checked,
+       count(*) FILTER (WHERE units_total = a.total_households) AS equal,
+       count(*) FILTER (WHERE units_total <> a.total_households) AS different
+FROM announcement a
+JOIN LATERAL (SELECT sum(coalesce(reported_general_households, 0) + coalesce(reported_special_households, 0)) AS units_total
+              FROM unit_type WHERE announcement_id = a.id) t ON t.units_total IS NOT NULL;
+ announcements_checked | equal | different 
+-----------------------+-------+-----------
+                   762 |   729 |        33
+(1 row)
+
+== C2-b. 차이가 큰 공고(상위 5) ==
+SELECT a.name, a.total_households, sum(coalesce(u.reported_general_households, 0) + coalesce(u.reported_special_households, 0)) AS units_total
+FROM announcement a JOIN unit_type u ON u.announcement_id = a.id
+GROUP BY a.id
+HAVING sum(coalesce(u.reported_general_households, 0) + coalesce(u.reported_special_households, 0)) <> a.total_households
+ORDER BY a.total_households - sum(coalesce(u.reported_general_households, 0) + coalesce(u.reported_special_households, 0)) DESC
+LIMIT 5;
+                          name                           | total_households | units_total 
+---------------------------------------------------------+------------------+-------------
+ 고양창릉지구 S-3블록 이익공유형 분양주택(본청약)        |             1282 |         402
+ 교산 푸르지오 더 퍼스트(본청약)                         |             1115 |         249
+ 고양창릉 S-4블록 공공분양주택(본청약)                   |             1024 |         245
+ 고양장항지구 S-1블록 공공분양주택 (본청약)              |              869 |         161
+ 남양주진접2지구 A-1블록 공공분양주택 입주자모집(본청약) |              920 |         263
+(5 rows)
+
+== C3. 전용면적 확인 상태 ==
+SELECT exclusive_area_status, count(*) FROM unit_type GROUP BY 1 ORDER BY 1;
+ exclusive_area_status | count 
+-----------------------+-------
+ inferred              |  4117
+ unverified            |    51
+ verified              |   131
+(3 rows)
+
+== C4. 공고 주소 매칭 결과(현재) ==
+SELECT method, status, count(*) FROM address_match WHERE is_current GROUP BY 1, 2 ORDER BY 1, 2;
+      method      |  status   | count 
+------------------+-----------+-------
+ juso_api         | ambiguous |     1
+ juso_api         | matched   |    21
+ juso_api         | unmatched |    20
+ region_name_rule | matched   |   148
+ region_name_rule | unmatched |  2614
+(5 rows)
+
+== C5. 거래 식별: 동일 속성 복수 거래·해제·최신 수집에서 사라진 거래 ==
+SELECT count(*) AS trades,
+       count(*) FILTER (WHERE occurrence_no > 1) AS same_attribute_extra_trades,
+       count(*) FILTER (WHERE cancellation_status = 'reported_cancelled') AS reported_cancelled,
+       count(*) FILTER (WHERE cancellation_status = 'unknown') AS cancellation_unknown,
+       count(*) FILTER (WHERE NOT is_present_in_latest) AS missing_from_latest
+FROM apartment_trade;
+ trades | same_attribute_extra_trades | reported_cancelled | cancellation_unknown | missing_from_latest 
+--------+-----------------------------+--------------------+----------------------+---------------------
+  38844 |                         876 |               1430 |                    0 |                   0
+(1 row)
+
+== C6. 고아 행 점검(FK가 있으면 항상 0이어야 함) ==
+SELECT (SELECT count(*) FROM unit_type u WHERE NOT EXISTS (SELECT 1 FROM announcement a WHERE a.id = u.announcement_id)) AS orphan_unit_types,
+       (SELECT count(*) FROM apartment_trade t WHERE NOT EXISTS (SELECT 1 FROM region r WHERE r.region_code = t.region_code)) AS orphan_trades;
+ orphan_unit_types | orphan_trades 
+-------------------+---------------
+                 0 |             0
+(1 row)
+

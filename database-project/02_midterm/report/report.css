@@ -1,0 +1,30 @@
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&family=Roboto+Mono&display=swap');
+@page { size: A4; margin: 25.4mm; @bottom-center { content: counter(page); font: 9pt 'Noto Sans KR', sans-serif; color: #000; } }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: 'Noto Sans KR', sans-serif; font-size: 11pt; line-height: 1.5; color: #000; word-break: keep-all; }
+h1.title { font-size: 20pt; font-weight: 700; margin: 0 0 4pt; }
+.subtitle { font-size: 12pt; margin: 0 0 8pt; }
+.meta { font-size: 10pt; margin: 0 0 18pt; }
+h2 { font-size: 14pt; font-weight: 700; margin: 20pt 0 6pt; break-after: avoid; }
+h3 { font-size: 12pt; font-weight: 700; margin: 12pt 0 4pt; break-after: avoid; }
+p { margin: 0 0 6pt; text-align: left; }
+ol { margin: 0 0 6pt; padding-left: 20pt; }
+li { margin-bottom: 4pt; }
+table { width: 100%; border-collapse: collapse; margin: 4pt 0 10pt; }
+tr { break-inside: avoid; }
+th, td { border: 0.5pt solid #999; padding: 3pt 5pt; font-size: 9.5pt; line-height: 1.4; text-align: left; vertical-align: top; }
+th { background: #f2f2f2; font-weight: 700; }
+table.num td:nth-child(n+3) { text-align: right; white-space: nowrap; }
+pre.sql { font-family: 'Roboto Mono', monospace; font-size: 8.5pt; line-height: 1.35; background: #f5f5f5; padding: 6pt 8pt; margin: 4pt 0 8pt; white-space: pre-wrap; }
+figure { margin: 8pt 0 10pt; text-align: center; break-inside: avoid; }
+figure.erd img { width: 80%; }
+figure.shot img { width: 65%; border: 0.5pt solid #ccc; }
+figcaption { font-size: 9pt; margin-top: 4pt; text-align: left; }
+.appendix-note { font-size: 9.5pt; margin-top: 16pt; }
+/* 별첨 공용 */
+.cover h1 { font-size: 20pt; margin: 0 0 4pt; }
+.kicker { font-size: 10pt; }
+.lead { font-size: 11pt; margin: 0 0 12pt; }
+h2 span { margin-right: 6pt; }
+code { font-family: 'Roboto Mono', monospace; font-size: 8.5pt; }
+.caption { font-size: 9pt; }
