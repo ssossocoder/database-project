@@ -1,8 +1,17 @@
 # 청약 의사결정 노트
 
-2026-2 데이터베이스 학기 프로젝트. 청약 공고와 참고 거래를 비교하고, 관심 공고에 대한 판단을 개인 노트에 기록하는 서비스를 기획합니다.
+2026-2 데이터베이스 학기 프로젝트. 청약 공고의 주택형별 분양가를 같은 법정동·유사 전용면적의 실거래와 비교합니다.
 
-**현재 단계: 1차 기획안 v0.2 · API 활용신청과 실제 표본 호출 완료**
+**[공개 배포 사이트 열기](https://cheongyak-note.vercel.app/)**
+
+## 구현 자료
+
+- [2차 중간보고서·ERD·SQL 검증 자료](database-project/02_midterm/README.md)
+- [배포 사이트의 데이터 근거](https://cheongyak-note.vercel.app/data)
+
+## 1차 기획·API 표본 검증 기록
+
+아래는 1차(v0.2) 당시의 자료와 실행 방법입니다.
 
 - [제출용 기획안](database-project/01_proposal/proposal.md)
 - [10분 발표 흐름·대본·예상 Q&A](database-project/01_proposal/presentation.md)
@@ -10,7 +19,7 @@
 - [TypeScript 호출 스크립트와 Next.js 서버 연동 안내](database-project/app/README.md)
 - [프로젝트 진행 상태와 변경 이력](database-project/README.md)
 
-전국 일반 APT 공고를 조회하고, 실거래 비교는 관악구·동작구·금천구에서 시작합니다. 2026년 10월 1일 재점검에서 API 네 개의 인증과 공고 20건·연결 주택형·접수 결과·세 구의 2026년 8월 거래 351건을 확인했습니다. DB 적재와 Next.js 앱은 향후 구현합니다.
+전국 일반 APT 공고를 조회하고, 실거래 비교는 관악구·동작구·금천구에서 시작합니다. 2026년 10월 1일 재점검에서 API 네 개의 인증과 공고 20건·연결 주택형·접수 결과·세 구의 2026년 8월 거래 351건을 확인했습니다. 이 단계에서는 DB 적재와 Next.js 앱이 아직 구현 전이었습니다.
 
 LMS 제출 URL: [1차 기획안](https://github.com/ssossocoder/database-project/blob/main/database-project/01_proposal/proposal.md). 교수님이 접근할 수 있도록 저장소 공개 여부 또는 공유 권한을 확인해야 합니다.
 
