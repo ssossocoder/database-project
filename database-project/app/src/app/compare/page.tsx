@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import ComparisonAreaNote from '@/components/ComparisonAreaNote';
 import { useEffect, useState } from 'react';
 import { clearCompare, removeFromCompare, useCompareIds } from '@/components/CompareBasket';
 import { confidence, eok, ratioVerdict, shortDong } from '@/lib/format';
@@ -35,7 +36,7 @@ export default function ComparePage() {
 
   const rows: { label: string; cell: (u: CompareUnit, i: number) => React.ReactNode }[] = [
     { label: '분양가', cell: (u, i) => <b style={{ fontSize: 18 }}>{eok(u.max_price_won, 2)}{cheapest !== null && prices[i] === cheapest && <span className="chip chip-lo" style={{ marginLeft: 6 }}>가장 낮음</span>}</b> },
-    { label: '주변 거래 중앙값', cell: u => eok(u.median_price_won, 2) },
+    { label: '주변 거래 중앙값', cell: u => <>{eok(u.median_price_won, 2)}<ComparisonAreaNote areaBasis={u.area_basis} status={u.comparison_status} median={u.median_price_won} /></> },
     { label: '주변 대비', cell: (u, i) => {
       const r = ratios[i] ?? null; const v = ratioVerdict(r);
       return <><span className={`chip chip-${v.tone}`}>{r !== null ? `${r.toFixed(2)}배` : '비교 불가'}</span>{best !== null && r === best && <span className="chip chip-accent" style={{ marginLeft: 6 }}>주변 대비 가장 낮음</span>}<div className="xs muted">{v.text}</div></>;

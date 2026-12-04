@@ -33,6 +33,17 @@ export const areaBasisLabel: Record<string, string> = {
   unverified: '미확인',
 };
 
+/** Disclose estimated comparison inputs next to a usable median, not as a generic area label. */
+export function comparisonAreaNote(
+  areaBasis: string | null | undefined,
+  status: string | null | undefined,
+  median: string | number | null | undefined,
+): string | null {
+  if (areaBasis !== 'inferred' || status !== 'comparable' || median == null) return null;
+  const value = Number(median);
+  return Number.isFinite(value) && value > 0 ? '추정 면적 기준' : null;
+}
+
 export const supplyCategoryLabel: Record<string, string> = {
   general: '일반', special_multichild: '다자녀', special_newlywed: '신혼부부', special_first_life: '생애최초',
   special_old_parent: '노부모', special_institution: '기관추천', special_transfer: '이전기관', special_youth: '청년',

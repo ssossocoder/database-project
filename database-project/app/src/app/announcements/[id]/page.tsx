@@ -1,3 +1,4 @@
+import ComparisonAreaNote from '@/components/ComparisonAreaNote';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { sql } from '@/lib/server/db';
@@ -163,7 +164,11 @@ export default async function AnnouncementPage({ params, searchParams }: {
               </div>
               <div className="big num">{eok(price, 2)}<small>{unitLabel(selected)} 분양가</small></div>
               <div className="vs">
-                <div><div className="k">같은 동네·평형 거래 중앙값</div><div className="v num">{median ? eok(median, 2) : '—'}</div></div>
+                <div>
+                  <div className="k">같은 동네·평형 거래 중앙값</div>
+                  <div className="v num">{median ? eok(median, 2) : '—'}</div>
+                  <ComparisonAreaNote areaBasis={selected.area_basis} status={selected.comparison_status} median={median} />
+                </div>
                 <div><div className="k">차이</div><div className="v num" style={{ color: ratio === null ? undefined : ratio > 1.05 ? 'var(--hi)' : ratio < 0.95 ? 'var(--lo)' : undefined }}>
                   {price !== null && median ? `${price >= median ? '+' : '−'}${eok(Math.abs(price - median), 2)}` : '—'}</div></div>
               </div>
@@ -241,7 +246,10 @@ export default async function AnnouncementPage({ params, searchParams }: {
                       <tr key={u.unit_type_id} style={u.unit_type_id === selected.unit_type_id ? { background: 'var(--accent-bg)' } : undefined}>
                         <td className="nowrap"><Link href={`?unit=${u.unit_type_id}`} scroll={false}>{unitLabel(u)}</Link></td>
                         <td className="r">{eok(u.max_price_won, 2)}</td>
-                        <td className="r">{eok(u.median_price_won, 2)}</td>
+                        <td className="r">
+                          {eok(u.median_price_won, 2)}
+                          <ComparisonAreaNote areaBasis={u.area_basis} status={u.comparison_status} median={u.median_price_won} />
+                        </td>
                         <td className="r" style={{ color: r === null ? undefined : r > 1.05 ? 'var(--hi)' : r < 0.95 ? 'var(--lo)' : undefined, fontWeight: 700 }}>{r !== null ? `${r.toFixed(2)}배` : '—'}</td>
                         <td className="r">{u.trade_count ?? '—'}</td>
                       </tr>
