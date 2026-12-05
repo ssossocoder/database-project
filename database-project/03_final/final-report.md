@@ -1,5 +1,7 @@
 # 청약 의사결정 노트 3차 최종 보고서
 
+[**청약 의사결정 노트 앱 열기**](https://cheongyak-note-sohee.vercel.app/)
+
 2026학년도 2학기 데이터베이스 · 신소희
 
 ## 1. 프로젝트 개요와 문제 정의
@@ -21,7 +23,7 @@
 
 *그림 1. 공고 찾기 화면. 2차 당시의 화면을 사용했다. 위 동작구 사례는 12월 6일 공개 사이트에서 목록, 두 주택형의 상세, 거래 목록과 비교함을 따라가며 다시 확인했다.*
 
-[공개 서비스](https://cheongyak-note-sohee.vercel.app/) · [60㎡ 상세](https://cheongyak-note-sohee.vercel.app/announcements/133?unit=23) · [52㎡ 상세](https://cheongyak-note-sohee.vercel.app/announcements/133?unit=5) · [후보 비교함](https://cheongyak-note-sohee.vercel.app/compare)
+[60㎡ 상세](https://cheongyak-note-sohee.vercel.app/announcements/133?unit=23) · [52㎡ 상세](https://cheongyak-note-sohee.vercel.app/announcements/133?unit=5) · [후보 비교함](https://cheongyak-note-sohee.vercel.app/compare)
 
 ### 프로젝트 목표와 결과
 
